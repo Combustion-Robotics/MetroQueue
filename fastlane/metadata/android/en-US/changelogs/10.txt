@@ -1,0 +1,13 @@
+MetroQueue 1.5.2: Smoother Mix and playlist recommendations
+
+Mix
+- Fixed the short stop right before a transition, most noticeable with Smart mix
+- Transitions are no longer skipped when a setting changes or analysis finishes just before the fade
+
+Playlists
+- Your own playlists now show recommended songs underneath
+- Convert a local playlist into a YouTube Music playlist that stays in sync
+
+Other
+- The updater recognises the Metrolist app's download again
+- About page now credits Combustion Robotics, with a link to its GitHub profile
