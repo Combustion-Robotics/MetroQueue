@@ -30,6 +30,7 @@ class TempoKeyFetcher(
     private val canFetch: () -> Boolean,
     private val playbackLoading: Flow<Boolean>,
     private val pauseMs: Long = PAUSE_MS,
+    private val longPauseMs: Long = LONG_PAUSE_MS,
     private val blockedPauseMs: Long = BLOCKED_PAUSE_MS,
     private val analyze: suspend (mediaId: String) -> Boolean,
 ) {
@@ -52,7 +53,7 @@ class TempoKeyFetcher(
                         continue
                     }
                     // Also before the first song, which is often asked for just as playback starts
-                    delay(if (failuresInARow < MAX_FAILURES) pauseMs else blockedPauseMs)
+                    delay(pause())
                     if (!canFetch()) break
                     val fetched = analyzeWhilePlaybackIsReady(mediaId)
                     pending -= mediaId
@@ -62,6 +63,13 @@ class TempoKeyFetcher(
             }
     }
 
+    private fun pause() =
+        when {
+            failuresInARow >= MAX_FAILURES -> blockedPauseMs
+            tried.size >= MAX_FAST_SONGS -> longPauseMs
+            else -> pauseMs
+        }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun analyzeWhilePlaybackIsReady(mediaId: String): Boolean =
         playbackLoading
@@ -70,7 +78,11 @@ class TempoKeyFetcher(
             .first()
 
     private companion object {
-        const val PAUSE_MS = 10_000L
+        const val PAUSE_MS = 2_000L
+
+        // YouTube allows about 300 songs an hour without an account, and playback needs some of them
+        const val MAX_FAST_SONGS = 150
+        const val LONG_PAUSE_MS = 15_000L
 
         // After this many failures in a row YouTube is probably refusing, and more would prolong that
         const val MAX_FAILURES = 3
