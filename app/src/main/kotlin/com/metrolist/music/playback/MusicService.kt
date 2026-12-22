@@ -3214,6 +3214,7 @@ class MusicService :
         player: Player,
         events: Player.Events,
     ) {
+        playbackLoading.value = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
         // A full buffer may have brought the end of the song into the cache, for smart mix
         if (events.contains(Player.EVENT_IS_LOADING_CHANGED) && !player.isLoading) {
             requestSmartMixAnalysis(force = true)
@@ -5935,8 +5936,16 @@ class MusicService :
     val tempoKeys: StateFlow<Map<String, TempoKey>>
         get() = mixAnalysisRepository().tempoKeys
 
+    private val playbackLoading = MutableStateFlow(false)
+
     private val tempoKeyFetcher by lazy {
-        TempoKeyFetcher(scope, mixAnalysisRepository(), ::canAnalyzeOnline, ::openStreamForAnalysis)
+        val repository = mixAnalysisRepository()
+        TempoKeyFetcher(
+            scope = scope,
+            isKnown = { it in repository.awaitTempoKeys() },
+            canFetch = ::canAnalyzeOnline,
+            playbackLoading = playbackLoading,
+        ) { mediaId -> repository.analyzeStream(mediaId) { openStreamForAnalysis(mediaId) } }
     }
 
     /** Finds the tempo and key of the songs that have none yet, in the background. */

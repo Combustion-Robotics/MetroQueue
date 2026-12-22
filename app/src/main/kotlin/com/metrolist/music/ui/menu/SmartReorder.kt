@@ -48,8 +48,7 @@ fun Context.smartReorderMessage(
     }
 
 /**
- * Plays [items] in the order that mixes best, leaving the playlist as it is. Returns that order,
- * with [MusicService.SmartOrder.isUnchanged] when there was nothing to reorder and nothing plays.
+ * Plays [items] in the order that mixes best, leaving the playlist as it is. Returns that order.
  */
 suspend fun playSmartReordered(
     playerConnection: PlayerConnection,
@@ -57,11 +56,9 @@ suspend fun playSmartReordered(
     items: List<MediaItem>,
 ): MusicService.SmartOrder {
     val order = playerConnection.service.smartOrder(items.map { it.mediaId })
-    if (!order.isUnchanged) {
-        // Shuffle may be kept across queues, which would undo the order
-        playerConnection.player.shuffleModeEnabled = false
-        playerConnection.playQueue(ListQueue(title = title, items = order.indices.map { items[it] }))
-    }
+    // Shuffle may be kept across queues, which would undo the order
+    playerConnection.player.shuffleModeEnabled = false
+    playerConnection.playQueue(ListQueue(title = title, items = order.indices.map { items[it] }))
     return order
 }
 
