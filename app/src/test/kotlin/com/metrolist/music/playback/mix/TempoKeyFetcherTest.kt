@@ -29,6 +29,7 @@ class TempoKeyFetcherTest {
         canFetch = { true },
         playbackLoading = loading,
         pauseMs = pauseMs,
+        longPauseMs = 60_000,
         blockedPauseMs = 60_000,
     ) {
         fetched += it
@@ -54,6 +55,15 @@ class TempoKeyFetcherTest {
             delay(500)
             assertEquals(3, times.size)
             assertTrue(times.zipWithNext { from, to -> to - from }.all { it >= 95_000_000 })
+        }
+
+    @Test
+    fun `slows down after many songs`() =
+        runBlocking {
+            fetcher(pauseMs = 0).request((1..200).map { "$it" })
+            delay(500)
+            assertEquals(150, fetched.size)
+            coroutineContext.cancelChildren()
         }
 
     @Test
