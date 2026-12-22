@@ -78,11 +78,13 @@ jobs:
           mkdir -p out
           mv app/build/outputs/apk/foss/release/*.apk "out/$APK"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # Artifact names can't contain "/", which branches like claude/... do
+          echo "artifact=Metrolist-${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Metrolist-${{ github.ref_name }}
+          name: ${{ steps.name.outputs.artifact }}
           path: out/*.apk
 
       - name: Publish release
