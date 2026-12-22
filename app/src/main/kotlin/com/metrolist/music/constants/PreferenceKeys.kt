@@ -174,6 +174,8 @@ val CrossfadeDurationKey = floatPreferencesKey("crossfadeDurationFloat")
 val CrossfadeGaplessKey = booleanPreferencesKey("crossfadeGapless")
 val CrossfadeOnSkipKey = booleanPreferencesKey("crossfadeOnSkip")
 val MixTransitionStyleKey = stringPreferencesKey("mixTransitionStyle")
+val ShowTempoKeyKey = booleanPreferencesKey("showTempoKey")
+val AnalyzeOnMobileDataKey = booleanPreferencesKey("analyzeOnMobileData")
 
 const val DEFAULT_CROSSFADE_DURATION = 8f
 const val DEFAULT_CROSSFADE_GAPLESS = true

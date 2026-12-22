@@ -106,6 +106,7 @@ fun YouTubePlaylistMenu(
     onDismiss: () -> Unit,
     selectAction: () -> Unit = {},
     canSelect: Boolean = false,
+    showSmartReorder: Boolean = false,
 ) {
     val context = LocalContext.current
     val database = LocalDatabase.current
@@ -543,6 +544,16 @@ fun YouTubePlaylistMenu(
                                     onDismiss()
                                 },
                             )
+                        } else {
+                            null
+                        },
+                        if (showSmartReorder && !isGuest) {
+                            smartReorderMenuItem {
+                                coroutineScope.launch {
+                                    context.playSmartReorderedWithToast(playerConnection, playlist.title, songs.map { it.toMediaItem() })
+                                }
+                                onDismiss()
+                            }
                         } else {
                             null
                         },

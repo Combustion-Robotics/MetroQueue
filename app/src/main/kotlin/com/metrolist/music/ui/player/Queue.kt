@@ -130,6 +130,7 @@ import com.metrolist.music.ui.menu.QueueMenu
 import com.metrolist.music.ui.menu.SelectionMediaMetadataMenu
 import com.metrolist.music.ui.menu.TransitionChip
 import com.metrolist.music.ui.menu.rememberMixSettings
+import com.metrolist.music.ui.menu.smartReorderMessage
 import com.metrolist.music.ui.screens.mix.LocalTransitionEditorState
 import com.metrolist.music.ui.utils.ShowMediaInfo
 import com.metrolist.music.utils.dataStore
@@ -667,6 +668,7 @@ fun Queue(
     ) {
         val queueTitle by playerConnection.queueTitle.collectAsStateWithLifecycle()
         val queueWindows by playerConnection.queueWindows.collectAsStateWithLifecycle()
+        val isRemote by playerConnection.isRemote.collectAsStateWithLifecycle()
         val automix by playerConnection.service.automixItems.collectAsStateWithLifecycle()
         val customTransitions by playerConnection.service.customTransitions.transitions.collectAsStateWithLifecycle()
         val mutableQueueWindows = remember { mutableStateListOf<Timeline.Window>() }
@@ -1159,6 +1161,28 @@ fun Queue(
                     exit = fadeOut() + slideOutVertically { it },
                 ) {
                     Row {
+                        IconButton(
+                            onClick = {
+                                dismissJob?.cancel()
+                                dismissJob =
+                                    coroutineScope.launch {
+                                        val (order, undo) = playerConnection.service.smartReorderQueue() ?: return@launch
+                                        val result =
+                                            snackbarHostState.showSnackbar(
+                                                message = context.smartReorderMessage(playerConnection, order),
+                                                actionLabel = if (undo != null) context.getString(R.string.undo) else null,
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                        if (result == SnackbarResult.ActionPerformed) undo?.invoke()
+                                    }
+                            },
+                            enabled = !isListenTogetherGuest && !isRemote && queueWindows.size - currentWindowIndex > 2,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.graphic_eq),
+                                contentDescription = stringResource(R.string.smart_reorder),
+                            )
+                        }
                         IconButton(
                             onClick = playerConnection.service::clearQueue,
                             enabled = !isListenTogetherGuest && queueWindows.size > 1,

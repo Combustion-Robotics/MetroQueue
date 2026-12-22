@@ -55,6 +55,10 @@ class MixAnalysisStore(
         save(map)
     }
 
+    /** Every stored analysis with its song id; a song has one per region. */
+    @Synchronized
+    fun all(): List<Pair<String, MixAnalysis>> = load().map { (key, analysis) -> key.substringAfter(':') to analysis }
+
     private fun load(): LinkedHashMap<String, MixAnalysis> {
         entries?.let { return it }
         val map = LinkedHashMap<String, MixAnalysis>(16, 0.75f, true)

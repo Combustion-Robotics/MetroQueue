@@ -46,8 +46,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -143,6 +145,8 @@ import com.metrolist.music.ui.menu.CustomThumbnailMenu
 import com.metrolist.music.ui.menu.LocalPlaylistMenu
 import com.metrolist.music.ui.menu.SelectionSongMenu
 import com.metrolist.music.ui.menu.SongMenu
+import com.metrolist.music.ui.menu.playSmartReordered
+import com.metrolist.music.ui.menu.smartReorderMessage
 import com.metrolist.music.ui.screens.settings.DarkMode
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.makeTimeString
@@ -511,6 +515,29 @@ fun LocalPlaylistScreen(
                                 onShowRemoveDownloadDialog = { showRemoveDownloadDialog = true },
                                 onshowDeletePlaylistDialog = { showDeletePlaylistDialog = true },
                                 onStartSearch = { isSearching = true },
+                                onSmartReorder = {
+                                    coroutineScope.launch {
+                                        val playlistSongs = songs
+                                        val order =
+                                            playSmartReordered(
+                                                playerConnection,
+                                                playlist.playlist.name,
+                                                playlistSongs.map { it.song.toMediaItem() },
+                                            )
+                                        val mapIds = order.indices.map { playlistSongs[it].map.id }
+                                        // Saving would also change a synced playlist on YouTube Music
+                                        val canSave = !order.isUnchanged && editable && playlist.playlist.browseId == null
+                                        val result =
+                                            snackbarHostState.showSnackbar(
+                                                message = context.smartReorderMessage(playerConnection, order),
+                                                actionLabel = if (canSave) context.getString(R.string.smart_reorder_save) else null,
+                                                duration = SnackbarDuration.Long,
+                                            )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            withContext(Dispatchers.IO) { database.savePlaylistOrder(playlist.id, mapIds) }
+                                        }
+                                    }
+                                },
                                 snackbarHostState = snackbarHostState,
                                 modifier = Modifier.animateItem(),
                             )
@@ -963,6 +990,7 @@ fun LocalPlaylistHeader(
     onShowRemoveDownloadDialog: () -> Unit,
     onshowDeletePlaylistDialog: () -> Unit,
     onStartSearch: () -> Unit,
+    onSmartReorder: () -> Unit,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier,
 ) {
@@ -1522,6 +1550,7 @@ fun LocalPlaylistHeader(
                                     items = songs.map { it.song.toMediaItem() },
                                 )
                             },
+                            onSmartReorder = onSmartReorder,
                             onDismiss = { menuState.dismiss() },
                         )
                     }

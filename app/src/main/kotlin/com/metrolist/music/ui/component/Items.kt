@@ -518,6 +518,7 @@ fun SongListItem(
              title = song.song.title,
              subtitle = {
                   badges()
+                  if (!song.song.isEpisode) TempoKeyBadge(song.id)
                   if (subtitleOverride == null) {
                       Text(
                            text = joinByBullet(
@@ -1078,6 +1079,7 @@ fun MediaMetadataListItem(
         title = mediaMetadata.title,
         subtitle = {
             if (mediaMetadata.explicit) Icon.Explicit()
+            if (!mediaMetadata.isEpisode) TempoKeyBadge(mediaMetadata.id)
             Text(
                 text = buildAnnotatedString {
                     val base = joinByBullet(
@@ -1126,6 +1128,7 @@ fun YouTubeListItem(
     isActive: Boolean = false,
     isPlaying: Boolean = false,
     isSwipeable: Boolean = true,
+    showTempoKey: Boolean = false,
     trailingContent: @Composable RowScope.() -> Unit = {},
     badges: @Composable RowScope.() -> Unit = {
         val database = LocalDatabase.current
@@ -1199,7 +1202,10 @@ fun YouTubeListItem(
                         makeTimeString(item.duration?.times(1000L)),
                     )
             },
-            badges = badges,
+            badges = {
+                badges()
+                if (showTempoKey) TempoKeyBadge(item.id)
+            },
             thumbnailContent = {
                 ItemThumbnail(
                     thumbnailUrl = item.thumbnail,
