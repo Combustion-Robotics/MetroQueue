@@ -38,6 +38,7 @@ import androidx.navigation.NavController
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
+import com.metrolist.music.constants.AnalyzeOnMobileDataKey
 import com.metrolist.music.constants.AudioNormalizationKey
 import com.metrolist.music.constants.AudioOffload
 import com.metrolist.music.constants.AudioTrackPlaybackParamsKey
@@ -75,6 +76,7 @@ import com.metrolist.music.constants.PrioritizeAddedSongsKey
 import com.metrolist.music.constants.RememberShuffleAndRepeatKey
 import com.metrolist.music.constants.ResumeOnBluetoothConnectKey
 import com.metrolist.music.constants.SeekExtraSeconds
+import com.metrolist.music.constants.ShowTempoKeyKey
 import com.metrolist.music.constants.ShufflePlaylistFirstKey
 import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.constants.SkipSilenceInstantKey
@@ -138,6 +140,14 @@ fun PlayerSettings(
     val (mixTransitionStyle, onMixTransitionStyleChange) = rememberEnumPreference(
         MixTransitionStyleKey,
         defaultValue = DEFAULT_MIX_TRANSITION_STYLE
+    )
+    val (showTempoKey, onShowTempoKeyChange) = rememberPreference(
+        ShowTempoKeyKey,
+        defaultValue = false
+    )
+    val (analyzeOnMobileData, onAnalyzeOnMobileDataChange) = rememberPreference(
+        AnalyzeOnMobileDataKey,
+        defaultValue = false
     )
     val (persistentQueue, onPersistentQueueChange) = rememberPreference(
         PersistentQueueKey,
@@ -667,6 +677,48 @@ fun PlayerSettings(
                         onClick = { onCrossfadeOnSkipChange(!crossfadeOnSkip) }
                     ))
                 }
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.graphic_eq),
+                    title = { Text(stringResource(R.string.show_tempo_key)) },
+                    description = { Text(stringResource(R.string.show_tempo_key_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = showTempoKey,
+                            onCheckedChange = onShowTempoKeyChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (showTempoKey) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onShowTempoKeyChange(!showTempoKey) }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.download),
+                    title = { Text(stringResource(R.string.analyze_on_mobile_data)) },
+                    description = { Text(stringResource(R.string.analyze_on_mobile_data_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = analyzeOnMobileData,
+                            onCheckedChange = onAnalyzeOnMobileDataChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (analyzeOnMobileData) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onAnalyzeOnMobileDataChange(!analyzeOnMobileData) }
+                ))
             }
         )
 

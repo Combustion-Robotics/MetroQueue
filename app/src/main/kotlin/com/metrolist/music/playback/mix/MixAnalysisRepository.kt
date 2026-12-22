@@ -7,17 +7,21 @@ package com.metrolist.music.playback.mix
 
 import android.content.Context
 import android.os.Process
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
 
 /**
  * Song analyses for smart mix: from the on-disk cache, or decoded from cached audio and analysed
- * on a single low-priority thread. Nothing is downloaded for it.
+ * on a single low-priority thread. Nothing is downloaded for it, except by [analyzeStream].
  */
 @UnstableApi
 class MixAnalysisRepository(
@@ -49,6 +53,19 @@ class MixAnalysisRepository(
                     "MixAnalysis",
                 )
             }.asCoroutineDispatcher()
+
+    private val index = TempoKeyIndex(File(context.noBackupFilesDir, INDEX_FILE))
+    private val indexLoad =
+        CoroutineScope(dispatcher).launch { index.load { store.all().map { (mediaId, analysis) -> mediaId to analysis.tempoKey } } }
+
+    /** Tempo and key by song id, of every song analysed so far; empty until loaded. */
+    val tempoKeys: StateFlow<Map<String, TempoKey>> = index.entries
+
+    /** [tempoKeys] once they are loaded. */
+    suspend fun awaitTempoKeys(): Map<String, TempoKey> {
+        indexLoad.join()
+        return tempoKeys.value
+    }
 
     // Confined to the analysis thread: regions that failed to decode or analyse in this session,
     // and how often decoding a region ran into uncached data
@@ -86,41 +103,79 @@ class MixAnalysisRepository(
                         waveform = stored.waveform ?: MixAnalyzer.waveform(pcm.samples, pcm.sampleRate, pcm.startMs),
                         musicalKey = stored.musicalKey ?: MixAnalyzer.estimateKey(regionSamples(pcm, region).first, pcm.sampleRate),
                     )
-                store.put(mediaId, region, updated)
+                save(mediaId, region, updated)
                 return@withContext Outcome.Ready(updated)
             }
             if (key in unavailable) return@withContext Outcome.Unavailable
-            when (val decoded = decode(mediaId, region, durationHintMs)) {
-                MixAudioDecoder.Result.NotCached -> Outcome.Pending
-                // Retried once, as more may be cached by then; decoding is too costly to keep trying
-                MixAudioDecoder.Result.CacheMiss -> {
-                    val misses = (cacheMisses[key] ?: 0) + 1
-                    if (misses >= MAX_CACHE_MISSES) {
-                        cacheMisses.remove(key)
-                        markUnavailable(key)
-                        Outcome.Unavailable
-                    } else {
-                        if (cacheMisses.size >= MAX_UNAVAILABLE) cacheMisses.clear()
-                        cacheMisses[key] = misses
-                        Outcome.Pending
-                    }
-                }
-                MixAudioDecoder.Result.Failed -> {
+            finish(mediaId, region, decode(mediaId, region, durationHintMs))
+        }
+
+    /**
+     * Analyses both ends of [mediaId] where that isn't done yet, from cached audio or else from the
+     * stream that [open] returns (null when there is none). False when the stream couldn't be read.
+     */
+    suspend fun analyzeStream(
+        mediaId: String,
+        open: suspend () -> MixStreamSource?,
+    ): Boolean {
+        var source: MixStreamSource? = null
+        for (region in MixRegion.entries) {
+            if (analysis(mediaId, region, C.TIME_UNSET) != Outcome.Pending) continue
+            val stream = source ?: open()?.also { source = it } ?: return false
+            // Off the analysis thread, which the playing songs need, as the network may be slow
+            val decoded = withContext(Dispatchers.IO) { decoder.decode(stream, region == MixRegion.TAIL, REGION_MS) }
+            withContext(dispatcher) { finish(mediaId, region, decoded) }
+            if (stream.readFailed) return false
+        }
+        return true
+    }
+
+    private fun finish(
+        mediaId: String,
+        region: MixRegion,
+        decoded: MixAudioDecoder.Result,
+    ): Outcome {
+        val key = "${region.name}:$mediaId"
+        return when (decoded) {
+            MixAudioDecoder.Result.NotCached -> Outcome.Pending
+            // Retried once, as more may be cached by then; decoding is too costly to keep trying
+            MixAudioDecoder.Result.CacheMiss -> {
+                val misses = (cacheMisses[key] ?: 0) + 1
+                if (misses >= MAX_CACHE_MISSES) {
+                    cacheMisses.remove(key)
                     markUnavailable(key)
                     Outcome.Unavailable
+                } else {
+                    if (cacheMisses.size >= MAX_UNAVAILABLE) cacheMisses.clear()
+                    cacheMisses[key] = misses
+                    Outcome.Pending
                 }
-                is MixAudioDecoder.Result.Decoded -> {
-                    val analysis = analyze(decoded.pcm, region)
-                    if (analysis == null) {
-                        markUnavailable(key)
-                        Outcome.Unavailable
-                    } else {
-                        store.put(mediaId, region, analysis)
-                        Outcome.Ready(analysis)
-                    }
+            }
+            MixAudioDecoder.Result.Failed -> {
+                markUnavailable(key)
+                Outcome.Unavailable
+            }
+            is MixAudioDecoder.Result.Decoded -> {
+                val analysis = analyze(decoded.pcm, region)
+                if (analysis == null) {
+                    markUnavailable(key)
+                    Outcome.Unavailable
+                } else {
+                    save(mediaId, region, analysis)
+                    Outcome.Ready(analysis)
                 }
             }
         }
+    }
+
+    private fun save(
+        mediaId: String,
+        region: MixRegion,
+        analysis: MixAnalysis,
+    ) {
+        store.put(mediaId, region, analysis)
+        index.add(mediaId, analysis.tempoKey)
+    }
 
     /** The stored analysis only; never decodes or analyses anything. */
     suspend fun storedAnalysis(
@@ -185,6 +240,7 @@ class MixAnalysisRepository(
         /** Length of the start and end of a song kept as a waveform. */
         const val WAVEFORM_MS = 45_000L
         private const val STORE_FILE = "mix_analysis.json"
+        private const val INDEX_FILE = "tempo_key_index.jsonl"
         private const val MAX_UNAVAILABLE = 200
         private const val MAX_CACHE_MISSES = 2
     }

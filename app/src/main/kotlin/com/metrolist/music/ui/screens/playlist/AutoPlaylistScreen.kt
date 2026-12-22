@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachReversed
 import androidx.compose.ui.util.fastSumBy
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.metrolist.music.ui.menu.playSmartReorderedWithToast
 import timber.log.Timber
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
@@ -845,6 +846,7 @@ private fun AutoPlaylistHeader(
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val downloadUtil = LocalDownloadUtil.current
 
     Column(
@@ -1000,6 +1002,11 @@ private fun AutoPlaylistHeader(
                                     else -> {
                                         songs.forEach { downloadUtil.download(it) }
                                     }
+                                }
+                            },
+                            onSmartReorder = {
+                                scope.launch {
+                                    context.playSmartReorderedWithToast(playerConnection, name, songs.map { it.toMediaItem() })
                                 }
                             },
                             onDismiss = { menuState.dismiss() },
