@@ -455,6 +455,8 @@
     <string name="transition_plan_outro_skip">Skips %1$d s of the outro</string>
     <string name="transition_plan_fallback">Planned without the next song\'s analysis</string>
     <string name="transition_plan_not_analysed">Not analysed yet, plays as a crossfade</string>
+    <string name="transition_plan_not_analysable">Couldn\'t analyse the end of this song, plays as a crossfade</string>
+    <string name="transition_plan_too_late">Analysed too late, plays as a crossfade</string>
     <string name="transition_discard">Discard</string>
     <string name="transition_keep_editing">Keep editing</string>
 

@@ -80,6 +80,31 @@ class TransitionFxAudioProcessorTest {
     }
 
     @Test
+    fun `primed incoming filter holds back the bass`() {
+        val processor = configuredProcessor()
+        processor.prime(TransitionFxAudioProcessor.Effect.FILTER, TransitionFxAudioProcessor.Role.INCOMING)
+
+        repeat(4) { process(processor, tone(TONE_BASS_HZ, 0.5, FRAMES_PER_BUFFER, startFrame = it * FRAMES_PER_BUFFER)) }
+        val input = tone(TONE_BASS_HZ, 0.5, FRAMES_PER_BUFFER, startFrame = 4 * FRAMES_PER_BUFFER)
+        val output = process(processor, input)
+
+        assertTrue(rms(output) < rms(input) * 0.2)
+    }
+
+    @Test
+    fun `incoming filter lets the bass back in after halfway`() {
+        val processor = configuredProcessor()
+        // 48 000 frames: about 11.7 buffers
+        processor.start(TransitionFxAudioProcessor.Effect.FILTER, TransitionFxAudioProcessor.Role.INCOMING, durationMs = 1_000)
+
+        repeat(8) { process(processor, tone(TONE_BASS_HZ, 0.5, FRAMES_PER_BUFFER, startFrame = it * FRAMES_PER_BUFFER)) }
+        val input = tone(TONE_BASS_HZ, 0.5, FRAMES_PER_BUFFER, startFrame = 8 * FRAMES_PER_BUFFER)
+        val output = process(processor, input)
+
+        assertTrue(rms(output) > rms(input) * 0.8)
+    }
+
+    @Test
     fun `retunable filter passes DC and stays stable while sweeping`() {
         val filter = RetunableBiquadFilter(1)
         var output = 0.0
@@ -123,9 +148,10 @@ class TransitionFxAudioProcessorTest {
         frequencyHz: Double,
         amplitude: Double,
         frames: Int,
+        startFrame: Int = 0,
     ): ShortArray =
         ShortArray(frames * CHANNELS) { index ->
-            val frame = index / CHANNELS
+            val frame = startFrame + index / CHANNELS
             (sin(2 * PI * frequencyHz * frame / SAMPLE_RATE) * amplitude * Short.MAX_VALUE).toInt().toShort()
         }
 
@@ -148,6 +174,7 @@ class TransitionFxAudioProcessorTest {
         const val CHANNELS = 2
         const val FRAMES_PER_BUFFER = 4_096
         const val TONE_LOW_HZ = 220.0
+        const val TONE_BASS_HZ = 55.0
         const val TONE_HIGH_HZ = 12_000.0
     }
 }

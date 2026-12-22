@@ -97,13 +97,42 @@ class SmartMixPlannerTest {
 
     @Test
     fun `matching tempos in compatible keys blend longest`() {
-        val withoutKeys = plan(tail(bpm = 124f), head(bpm = 122f))
-        val withKeys = plan(tail(bpm = 124f, key = A_MINOR), head(bpm = 122f, key = E_MINOR))
+        val withoutKeys = plan(tail(bpm = 124f), head(bpm = 122f), allowTempoNudge = true)
+        val withKeys = plan(tail(bpm = 124f, key = A_MINOR), head(bpm = 122f, key = E_MINOR), allowTempoNudge = true)
 
         assertEquals(TransitionStyle.FILTER, withKeys.style)
         assertTrue(withKeys.durationMs > withoutKeys.durationMs)
         assertTrue(withKeys.durationMs > 2 * CONFIGURED_MS)
         assertTrue(withKeys.durationMs <= 16_000L)
+    }
+
+    @Test
+    fun `tempos left apart keep the blend short enough for the beats to stay together`() {
+        val outgoing = tail(bpm = 124f, key = A_MINOR)
+        val plan = plan(outgoing, head(bpm = 122f, key = E_MINOR), allowTempoNudge = false)
+
+        assertEquals(TransitionStyle.FILTER, plan.style)
+        // 1.6 % apart drifts a tenth of a beat in about 2.9 s: one bar
+        val driftMs = plan.durationMs * (124.0 / 122 - 1)
+        assertTrue("drift $driftMs ms", driftMs <= outgoing.beatMs * 0.1)
+        assertTrue(plan.durationMs >= 4 * outgoing.beatMs - 1)
+    }
+
+    @Test
+    fun `tempos too far apart to nudge count as clashing`() {
+        // 5.5 % is within the match tolerance but beyond the largest nudge
+        val reason = reason(tail(bpm = 126.6f), head(bpm = 120f), allowTempoNudge = true)
+
+        assertEquals(StyleReason.TEMPO_CLASH, reason.style)
+        assertEquals(TempoFit.TOO_FAR, reason.tempo)
+    }
+
+    @Test
+    fun `nudged tempos still blend long`() {
+        val plan = plan(tail(bpm = 126f), head(bpm = 122f), allowTempoNudge = true)
+
+        assertEquals(TransitionStyle.FILTER, plan.style)
+        assertTrue(plan.durationMs > CONFIGURED_MS)
     }
 
     @Test

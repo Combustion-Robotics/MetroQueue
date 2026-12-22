@@ -22,6 +22,10 @@ import kotlin.math.roundToLong
  * compatible keys ([Harmony.COMPATIBLE] on the Camelot wheel) blend for twice the configured
  * duration, both together for three times, up to 16 s. Keys only count when both are confident.
  * The tempo nudge keeps the pitch, so it doesn't change the keys.
+ *
+ * Tempos only match if the beats stay together: whatever tempo difference the nudge leaves
+ * (none allowed, or too big to nudge) limits the blend to [MAX_DRIFT_BEATS] of drift, and
+ * tempos that would drift apart within one bar count as clashing.
  */
 object SmartMixPlanner {
     /** A transition and why it was planned that way. */
@@ -63,7 +67,11 @@ object SmartMixPlanner {
         val abruptEnd = outroMs < ABRUPT_END_MAX_MS
 
         val tempoRatio = incoming?.let { tempoRatio(outgoing, it) }
-        val tempoMatch = tempoRatio != null && abs(tempoRatio - 1) <= TEMPO_MATCH_TOLERANCE
+        val incomingSpeed = if (allowTempoNudge) nudgeSpeed(tempoRatio) else 1f
+        val beatMs = outgoing.beatMs
+        val alignedForMs = tempoRatio?.let { alignedForMs(beatMs, it / incomingSpeed) } ?: 0.0
+        val tempoMatch =
+            tempoRatio != null && abs(tempoRatio - 1) <= TEMPO_MATCH_TOLERANCE && alignedForMs >= beatMs * BEATS_PER_BAR
         val tempoClash = tempoRatio != null && !tempoMatch
         val levelClash = incoming != null && abs(outgoing.bodyDb - incoming.bodyDb) >= LEVEL_CLASH_DB
         val incomingStartsStrong = incoming != null && incoming.introEndMs - incoming.audioStartMs <= STRONG_START_MS
@@ -99,14 +107,14 @@ object SmartMixPlanner {
             return Result(plan, SmartMixReason(style = styleReason, tempo = null, harmony = harmony, withIncoming = incoming != null))
         }
 
-        val targetMs =
+        var targetMs =
             when {
                 tempoClash || keyClash -> configuredDurationMs.coerceAtMost(CLASH_MAX_MS)
                 tempoMatch && keysMatch -> (configuredDurationMs * 3).coerceAtMost(MAX_BLEND_MS)
                 tempoMatch || keysMatch -> (configuredDurationMs * 2).coerceAtMost(MAX_BLEND_MS)
                 else -> configuredDurationMs
             }
-        val beatMs = outgoing.beatMs
+        if (tempoMatch) targetMs = targetMs.coerceAtMost(alignedForMs.toLong())
         var durationMs =
             if (tempoMatch) {
                 // Whole bars (or beats, for short blends) of the outgoing song
@@ -123,8 +131,6 @@ object SmartMixPlanner {
             } else {
                 endOfAudioMs - durationMs
             }
-
-        val incomingSpeed = if (allowTempoNudge) nudgeSpeed(tempoRatio) else 1f
 
         if (tempoMatch && incoming != null && beatMs > 0) {
             // Land the incoming song's first beat on a beat of the outgoing one. Rounding down
@@ -186,6 +192,18 @@ object SmartMixPlanner {
     fun nudgeSpeed(tempoRatio: Double?): Float =
         if (tempoRatio != null && abs(tempoRatio - 1) in MIN_TEMPO_NUDGE..MAX_TEMPO_NUDGE) tempoRatio.toFloat() else 1f
 
+    /**
+     * How long two beat grids stay within [MAX_DRIFT_BEATS] of each other when their tempos
+     * differ by [tempoRatio] (after any nudge); unlimited when they don't differ.
+     */
+    fun alignedForMs(
+        beatMs: Double,
+        tempoRatio: Double,
+    ): Double {
+        val drift = abs(tempoRatio - 1)
+        return if (drift < MIN_DRIFT) Double.MAX_VALUE else beatMs * MAX_DRIFT_BEATS / drift
+    }
+
     /** Echo repeats synced to the outgoing tempo, when it is known. */
     fun echoDelayMs(outgoing: MixAnalysis): Long? =
         if (outgoing.hasConfidentTempo) (outgoing.beatMs * ECHO_BEATS).roundToLong() else null
@@ -206,6 +224,10 @@ object SmartMixPlanner {
     private const val MIN_TEMPO_NUDGE = 0.005
     private const val MAX_TEMPO_NUDGE = 0.05
     private const val OCTAVE_FOLD = 1.414
+
+    // A tenth of a beat (50 ms at 120 BPM) apart is where kicks start to flam
+    private const val MAX_DRIFT_BEATS = 0.1
+    private const val MIN_DRIFT = 1e-6
     private const val LEVEL_CLASH_DB = 8f
     private const val MAX_BLEND_MS = 16_000L
     private const val CLASH_MAX_MS = 4_000L

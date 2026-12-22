@@ -88,6 +88,7 @@ import com.metrolist.music.playback.mix.MixAnalysis
 import com.metrolist.music.playback.mix.MixAnalysisRepository
 import com.metrolist.music.playback.mix.MixRegion
 import com.metrolist.music.playback.mix.PlannedTransition
+import com.metrolist.music.playback.mix.SmartMixFallback
 import com.metrolist.music.playback.mix.SmartMixPlanner
 import com.metrolist.music.playback.mix.StyleReason
 import com.metrolist.music.playback.mix.TempoFit
@@ -930,7 +931,13 @@ private fun transitionDetails(
     }
     if (planned.source == TransitionSource.SMART) {
         when {
-            reason == null -> details += stringResource(R.string.transition_plan_not_analysed)
+            reason == null ->
+                details +=
+                    when (planned.fallback) {
+                        SmartMixFallback.NOT_ANALYSABLE -> stringResource(R.string.transition_plan_not_analysable)
+                        SmartMixFallback.TOO_LATE -> stringResource(R.string.transition_plan_too_late)
+                        SmartMixFallback.NOT_ANALYSED_YET, null -> stringResource(R.string.transition_plan_not_analysed)
+                    }
             !reason.withIncoming -> details += stringResource(R.string.transition_plan_fallback)
         }
     }
