@@ -29,7 +29,10 @@ import kotlin.math.pow
 @UnstableApi
 class TransitionFxAudioProcessor : BaseAudioProcessor() {
     enum class Effect {
-        /** Outgoing: high-pass sweep up. Incoming: low-pass opening up. */
+        /**
+         * Outgoing: high-pass sweep up. Incoming: low-pass opening up, with its bass held back
+         * until halfway, when the outgoing bass has gone (a bass swap: one bassline at a time).
+         */
         FILTER,
 
         /** Outgoing: feedback delay; the dry signal fades out, leaving the echo tail. */
@@ -73,6 +76,10 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
     private var gainStep = 0.0
 
     private val filter = RetunableBiquadFilter(MAX_CHANNELS)
+
+    // In series with [filter] while the incoming filter holds back the bass
+    private val bassFilter = RetunableBiquadFilter(MAX_CHANNELS)
+    private var holdsBass = false
 
     private var delayLine = FloatArray(0)
     private var delayCapacityFrames = 0
@@ -182,10 +189,10 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
                 val dry = input.getShort(index) / PCM_SCALE
                 index += Short.SIZE_BYTES
                 val wet =
-                    if (activeEffect == Effect.ECHO) {
-                        echo(dry, channel, readFrame)
-                    } else {
-                        filter.process(dry, channel) * gain
+                    when {
+                        activeEffect == Effect.ECHO -> echo(dry, channel, readFrame)
+                        holdsBass -> bassFilter.process(filter.process(dry, channel), channel) * gain
+                        else -> filter.process(dry, channel) * gain
                     }
                 val mixed = dry + mix * (softClip(wet) - dry)
                 output.putShort((mixed * PCM_SCALE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
@@ -194,6 +201,7 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
                 delayWriteFrame = if (delayWriteFrame + 1 == delayCapacityFrames) 0 else delayWriteFrame + 1
             } else {
                 filter.advance()
+                if (holdsBass) bassFilter.advance()
             }
             positionFrames++
             blockFramesLeft--
@@ -251,6 +259,10 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
                 } else {
                     val opening = (progress / 0.9).coerceAtMost(1.0)
                     tuneFilter(RetunableBiquadFilter.Type.LOW_PASS, sweep(400.0, 20_000.0, opening.pow(1.5)), BUTTERWORTH_Q)
+                    // By halfway the outgoing high-pass is near 400 Hz, so its bass is gone
+                    val bassHz = sweep(BASS_HOLD_HZ, 20.0, ramp(progress, BASS_SWAP_FROM, BASS_SWAP_TO))
+                    bassFilter.tune(RetunableBiquadFilter.Type.HIGH_PASS, sampleRate, bassHz, BUTTERWORTH_Q, BLOCK_FRAMES)
+                    holdsBass = true
                     handBack = 1.0 - ramp(progress, 0.9, 1.0)
                 }
 
@@ -293,6 +305,8 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
         blockFramesLeft = 0
         releasing = false
         filter.clear()
+        bassFilter.clear()
+        holdsBass = false
         clearEcho()
     }
 
@@ -334,6 +348,7 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
         positionFrames = 0L
         blockFramesLeft = 0
         filter.reset()
+        bassFilter.reset()
         clearEcho()
     }
 
@@ -360,6 +375,11 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
 
         // +2 dB
         const val RISE_LIFT = 1.2589
+
+        // The incoming bass returns over this part of a Filter transition
+        const val BASS_HOLD_HZ = 200.0
+        const val BASS_SWAP_FROM = 0.45
+        const val BASS_SWAP_TO = 0.55
         const val SOFT_CLIP_KNEE = 0.9
 
         val STOP = Command(null, Role.OUTGOING, 0L, DEFAULT_ECHO_DELAY_MS)

@@ -5,6 +5,9 @@
 
 package com.metrolist.music.playback.mix
 
+import kotlin.math.ceil
+import kotlin.math.roundToLong
+
 enum class TransitionStyle {
     FADE,
 
@@ -43,7 +46,29 @@ data class TransitionPlan(
     val allowEarlyStart: Boolean = true,
     val echoDelayMs: Long? = null,
     val incomingSpeed: Float = 1f,
-)
+) {
+    /**
+     * This transition started no earlier than [earliestStartMs], for a plan that is only ready
+     * once its start has passed: it ends where it would have and overlaps for less. The start
+     * moves by whole beats when [beatMs] is known, so beats aligned stay aligned. Null when less
+     * than [minDurationMs] of overlap would be left.
+     */
+    fun startingNoEarlierThan(
+        earliestStartMs: Long,
+        beatMs: Double,
+        minDurationMs: Long = MIN_LATE_DURATION_MS,
+    ): TransitionPlan? {
+        if (earliestStartMs <= startPositionMs) return this
+        val lateMs = (earliestStartMs - startPositionMs).toDouble()
+        val shiftMs = (if (beatMs > 0.0) ceil(lateMs / beatMs) * beatMs else lateMs).roundToLong()
+        if (style == TransitionStyle.CUT || durationMs - shiftMs < minDurationMs) return null
+        return copy(startPositionMs = startPositionMs + shiftMs, durationMs = durationMs - shiftMs)
+    }
+
+    companion object {
+        const val MIN_LATE_DURATION_MS = 1_000L
+    }
+}
 
 /** Where the transition out of a song comes from, in the order the engine checks. */
 enum class TransitionSource { OFF, CUSTOM, GAPLESS, SMART, CROSSFADE }
@@ -53,9 +78,23 @@ enum class TransitionSource { OFF, CUSTOM, GAPLESS, SMART, CROSSFADE }
  *
  * @param plan null when no transition plays (Mix off, gapless album).
  * @param reason smart mix's reasons; null for other sources, or before the outgoing song is analysed.
+ * @param fallback why smart mix fell back to a plain crossfade; null when it didn't.
  */
 data class PlannedTransition(
     val source: TransitionSource,
     val plan: TransitionPlan? = null,
     val reason: SmartMixReason? = null,
+    val fallback: SmartMixFallback? = null,
 )
+
+/** Why smart mix played a plain crossfade instead of a transition planned from the analysis. */
+enum class SmartMixFallback {
+    /** The end of the current song isn't analysed yet, e.g. not cached far enough. */
+    NOT_ANALYSED_YET,
+
+    /** The end of the current song can't be analysed: never fully cached, or undecodable. */
+    NOT_ANALYSABLE,
+
+    /** The analysis came too late for any overlap to be left. */
+    TOO_LATE,
+}

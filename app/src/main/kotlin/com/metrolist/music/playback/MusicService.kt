@@ -228,6 +228,7 @@ import com.metrolist.music.playback.mix.MixAnalysisRepository
 import com.metrolist.music.playback.mix.MixAudioDecoder
 import com.metrolist.music.playback.mix.MixRegion
 import com.metrolist.music.playback.mix.PlannedTransition
+import com.metrolist.music.playback.mix.SmartMixFallback
 import com.metrolist.music.playback.mix.SmartMixPlanner
 import com.metrolist.music.playback.mix.TransitionPlan
 import com.metrolist.music.playback.mix.TransitionSource
@@ -410,6 +411,15 @@ class MusicService :
         // What the transition is planned with; only taken over while there is still time for it
         var appliedTail: MixAnalysis? = null
         var appliedHead: MixAnalysis? = null
+
+        // Set when the analysis came in after its transition should have started: the
+        // transition then starts here instead, ending where it would have
+        var notBeforeMs: Long? = null
+
+        fun fitLate(plan: TransitionPlan): TransitionPlan {
+            val notBefore = notBeforeMs ?: return plan
+            return plan.startingNoEarlierThan(notBefore, appliedTail.beatMsOrZero()) ?: plan
+        }
     }
 
     private var mixAnalysisRepository: MixAnalysisRepository? = null
@@ -5423,7 +5433,7 @@ class MusicService :
         currentCustomTransition()?.let { custom ->
             val state = smartMixState?.takeIf { smartMixMatches(it) }
             planCustomTransition(custom, state?.appliedTail, state?.appliedHead)?.let {
-                return PlannedTransition(TransitionSource.CUSTOM, it)
+                return PlannedTransition(TransitionSource.CUSTOM, state?.fitLate(it) ?: it)
             }
         }
 
@@ -5433,6 +5443,7 @@ class MusicService :
 
         smartMixPlan()?.let { return PlannedTransition(TransitionSource.SMART, it.plan, it.reason) }
         val source = if (smartMixEnabled) TransitionSource.SMART else TransitionSource.CROSSFADE
+        val fallback = if (smartMixEnabled) smartMixFallback() else null
         val style = configuredTransitionStyle()
         if (style == TransitionStyle.CUT) {
             // Switch right at the end, or earlier where the song audibly ends
@@ -5442,7 +5453,7 @@ class MusicService :
                     durationMs = 0L,
                     style = style,
                 )
-            return PlannedTransition(source, plan)
+            return PlannedTransition(source, plan, fallback = fallback)
         }
         val plan =
             TransitionPlan(
@@ -5450,7 +5461,40 @@ class MusicService :
                 durationMs = durationMs,
                 style = style,
             )
-        return PlannedTransition(source, plan)
+        return PlannedTransition(source, plan, fallback = fallback)
+    }
+
+    /** Why smart mix has no plan of its own for the current pair of songs. */
+    private fun smartMixFallback(): SmartMixFallback {
+        val state = smartMixState?.takeIf { smartMixMatches(it) }
+        return when {
+            state == null || !state.tailDone -> SmartMixFallback.NOT_ANALYSED_YET
+            state.tail == null -> SmartMixFallback.NOT_ANALYSABLE
+            else -> SmartMixFallback.TOO_LATE
+        }
+    }
+
+    /**
+     * One line per transition that starts, under the tag [TRANSITION_LOG_TAG], to see how often
+     * smart mix falls back and why: `adb logcat -s TransitionLog`.
+     */
+    private fun logTransition(
+        planned: PlannedTransition?,
+        plan: TransitionPlan,
+        toId: String,
+    ) {
+        Timber.tag(TRANSITION_LOG_TAG).i(
+            "%s -> %s: %s %s, %d ms at %d, speed %.3f, reason %s, fallback %s",
+            player.currentMediaItem?.mediaId,
+            toId,
+            planned?.source ?: "MANUAL_SKIP",
+            plan.style,
+            plan.durationMs,
+            plan.startPositionMs,
+            plan.incomingSpeed,
+            planned?.reason,
+            planned?.fallback,
+        )
     }
 
     /**
@@ -5481,7 +5525,7 @@ class MusicService :
         val state = smartMixState ?: return null
         val tail = state.appliedTail ?: return null
         if (!smartMixMatches(state)) return null
-        return planSmartMix(tail, state.appliedHead)
+        return planSmartMix(tail, state.appliedHead)?.let { it.copy(plan = state.fitLate(it.plan)) }
     }
 
     private fun planSmartMix(
@@ -5686,8 +5730,9 @@ class MusicService :
     }
 
     /**
-     * Plans the transition with finished analysis, if the transition it plans can still start in
-     * time (the analysis may only finish shortly before the end). Returns whether it changed.
+     * Plans the transition with finished analysis. Analysis that finishes after the transition
+     * should have started (shortly before the end) still plays it, starting late and overlapping
+     * for less, unless too little overlap would be left. Returns whether it changed.
      */
     private fun applySmartMixAnalysis(state: SmartMixState): Boolean {
         val tail = state.tail ?: return false
@@ -5699,10 +5744,12 @@ class MusicService :
                 ?: return false
         val prebuffered = secondaryPlayer != null && secondaryTargetMediaId == state.toId
         val leadMs = if (prebuffered) SMART_MIX_PREBUFFERED_LEAD_MS else SMART_MIX_LEAD_MS
-        if (player.currentPosition > plan.startPositionMs - leadMs) return false
+        val earliestStartMs = player.currentPosition + leadMs
+        val fitted = plan.startingNoEarlierThan(earliestStartMs, tail.beatMsOrZero()) ?: return false
+        state.notBeforeMs = earliestStartMs.takeIf { fitted !== plan }
         state.appliedTail = tail
         state.appliedHead = state.head
-        if (prebuffered) secondaryPlayer?.let { retargetIncomingPlayer(it, plan) }
+        if (prebuffered) secondaryPlayer?.let { retargetIncomingPlayer(it, fitted) }
         return true
     }
 
@@ -5763,7 +5810,8 @@ class MusicService :
 
     private fun startAutoCrossfade(outgoingSilent: Boolean = false) {
         if (!player.isPlaying) return
-        val autoPlan = planAutoTransition() ?: return
+        val planned = planTransition()
+        val autoPlan = planned?.plan ?: return
         // Nothing left to fade out: bring the next song in quickly instead of over the full duration
         val plan =
             if (outgoingSilent) {
@@ -5790,6 +5838,7 @@ class MusicService :
             } else {
                 Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
             }
+        logTransition(planned, plan, target.mediaId)
         startCrossfade(targetIndex, plan, reason)
     }
 
@@ -5862,6 +5911,7 @@ class MusicService :
                 style = TransitionStyle.FADE,
                 allowEarlyStart = false,
             )
+        logTransition(null, plan, player.getMediaItemAt(targetIndex).mediaId)
         return startCrossfade(targetIndex, plan, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
     }
 
@@ -6304,6 +6354,7 @@ class MusicService :
         private const val INTRO_SKIP_MIN_MS = 500L
         private const val INTRO_SKIP_MAX_MS = 10_000L
         private const val INTRO_SKIP_PREROLL_MS = 100L
+        private const val TRANSITION_LOG_TAG = "TransitionLog"
         private const val SMART_MIX_RETRY_MS = 10_000L
         private const val SMART_MIX_LEAD_MS = 5_000L
         private const val SMART_MIX_PREBUFFERED_LEAD_MS = 1_500L
@@ -6327,6 +6378,9 @@ class MusicService :
         var shutdownDeferred = kotlinx.coroutines.CompletableDeferred<Unit>().apply { complete(Unit) }
     }
 }
+
+// A plan only moves by whole beats when the tempo is known
+private fun MixAnalysis?.beatMsOrZero(): Double = this?.takeIf { it.hasConfidentTempo }?.beatMs ?: 0.0
 
 internal fun normalizationGainMb(
     loudnessDb: Double?,
