@@ -6,26 +6,38 @@
 package com.metrolist.music.playback.mix
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 
 /**
  * Finds the tempo and key of songs that haven't been analysed yet, one at a time in the
- * background. Call it from the thread of [scope].
+ * background. Playback comes first: both ask YouTube for streams, through the same token
+ * generator, and YouTube blocks who asks for too many. Call it from the thread of [scope].
  *
  * @param canFetch whether the network may be used for it now. If not, songs wait for a later [request].
- * @param openStream the song's audio, or null when it isn't available.
+ * @param playbackLoading while true nothing is fetched, and a fetch that has started is dropped.
+ * @param analyze false when the song's audio couldn't be fetched.
  */
 class TempoKeyFetcher(
     private val scope: CoroutineScope,
-    private val repository: MixAnalysisRepository,
+    private val isKnown: suspend (mediaId: String) -> Boolean,
     private val canFetch: () -> Boolean,
-    private val openStream: suspend (mediaId: String) -> MixStreamSource?,
+    private val playbackLoading: Flow<Boolean>,
+    private val pauseMs: Long = PAUSE_MS,
+    private val blockedPauseMs: Long = BLOCKED_PAUSE_MS,
+    private val analyze: suspend (mediaId: String) -> Boolean,
 ) {
     private val pending = LinkedHashSet<String>()
 
     // Not tried twice in a session, as most failures would repeat
     private val tried = HashSet<String>()
+    private var failuresInARow = 0
     private var job: Job? = null
 
     fun request(mediaIds: Collection<String>) {
@@ -33,15 +45,35 @@ class TempoKeyFetcher(
         if (job?.isActive == true) return
         job =
             scope.launch {
-                val known = repository.tempoKeys
-                repository.awaitTempoKeys()
                 while (pending.isNotEmpty() && canFetch()) {
                     val mediaId = pending.first()
+                    if (isKnown(mediaId)) {
+                        pending -= mediaId
+                        continue
+                    }
+                    // Also before the first song, which is often asked for just as playback starts
+                    delay(if (failuresInARow < MAX_FAILURES) pauseMs else blockedPauseMs)
+                    if (!canFetch()) break
+                    val fetched = analyzeWhilePlaybackIsReady(mediaId)
                     pending -= mediaId
-                    if (mediaId in known.value) continue
                     tried += mediaId
-                    repository.analyzeStream(mediaId) { openStream(mediaId) }
+                    failuresInARow = if (fetched) 0 else failuresInARow + 1
                 }
             }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun analyzeWhilePlaybackIsReady(mediaId: String): Boolean =
+        playbackLoading
+            .mapLatest { loading -> if (loading) null else analyze(mediaId) }
+            .filterNotNull()
+            .first()
+
+    private companion object {
+        const val PAUSE_MS = 10_000L
+
+        // After this many failures in a row YouTube is probably refusing, and more would prolong that
+        const val MAX_FAILURES = 3
+        const val BLOCKED_PAUSE_MS = 30 * 60_000L
     }
 }

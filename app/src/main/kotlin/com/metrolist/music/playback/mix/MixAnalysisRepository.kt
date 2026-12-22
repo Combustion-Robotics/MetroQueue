@@ -112,21 +112,22 @@ class MixAnalysisRepository(
 
     /**
      * Analyses both ends of [mediaId] where that isn't done yet, from cached audio or else from the
-     * stream that [open] returns (null when there is none).
+     * stream that [open] returns (null when there is none). False when the stream couldn't be read.
      */
     suspend fun analyzeStream(
         mediaId: String,
         open: suspend () -> MixStreamSource?,
-    ) {
+    ): Boolean {
         var source: MixStreamSource? = null
         for (region in MixRegion.entries) {
             if (analysis(mediaId, region, C.TIME_UNSET) != Outcome.Pending) continue
-            val stream = source ?: open()?.also { source = it } ?: return
+            val stream = source ?: open()?.also { source = it } ?: return false
             // Off the analysis thread, which the playing songs need, as the network may be slow
             val decoded = withContext(Dispatchers.IO) { decoder.decode(stream, region == MixRegion.TAIL, REGION_MS) }
             withContext(dispatcher) { finish(mediaId, region, decoded) }
-            if (stream.readFailed) return
+            if (stream.readFailed) return false
         }
+        return true
     }
 
     private fun finish(

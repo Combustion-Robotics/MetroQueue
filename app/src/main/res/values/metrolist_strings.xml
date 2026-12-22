@@ -441,8 +441,8 @@
         <item quantity="other">Reordered. %d songs aren\'t analysed yet, so they\'re at the end</item>
     </plurals>
     <string name="smart_reorder_unchanged">These songs are already in the best order</string>
-    <string name="smart_reorder_analyzing">Analysing these songs first. Try again in a few minutes</string>
-    <string name="smart_reorder_needs_wifi">These songs aren\'t analysed yet. That needs Wi-Fi, or mobile data turned on in Mix settings</string>
+    <string name="smart_reorder_analyzing">These songs aren\'t analysed yet, so the order is unchanged. Try again in a while</string>
+    <string name="smart_reorder_needs_wifi">These songs aren\'t analysed yet, so the order is unchanged. That needs Wi-Fi, or mobile data turned on in Mix settings</string>
     <string name="smart_reorder_save">Save this order</string>
     <string name="mix_all_settings">All Mix settings</string>
     <string name="transition_editor_hint">Drag the lower song to line it up. Drag the handles to set the overlap and where this song ends. Pinch to zoom, double tap to fit</string>
