@@ -1,0 +1,15 @@
+MetroQueue 1.6.0: Smart Reorder and transition curves
+
+Smart Reorder
+- Reorder a playlist or the queue so each song mixes well into the next, by tempo and key
+- Show BPM and key next to songs (off by default, in Mix settings)
+- Songs you haven't played yet are analysed in the background, on Wi-Fi only unless you allow mobile data
+
+Transition editor
+- New Volume, EQ and Filter curves with presets, or drag the points yourself
+- MetroQueue Desktop 1.2.0 and older can drop your custom curves when it syncs
+
+Smart mix
+- Long blends stay on the beat instead of drifting apart
+- Filter no longer plays both basslines at once
+- Fewer transitions fall back to a plain crossfade
