@@ -61,6 +61,7 @@ fun LocalPlaylistMenu(
     onDelete: () -> Unit,
     onDownload: () -> Unit,
     onQueue: () -> Unit,
+    onSmartReorder: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val listenTogetherManager = LocalListenTogetherManager.current
@@ -199,6 +200,15 @@ fun LocalPlaylistMenu(
                             onDismiss()
                         },
                     ),
+                )
+            }
+
+            if (!isGuest && songs.size > 2) {
+                add(
+                    smartReorderMenuItem {
+                        onSmartReorder()
+                        onDismiss()
+                    },
                 )
             }
 
@@ -348,6 +358,7 @@ fun AutoPlaylistMenu(
     downloadState: Int,
     onQueue: () -> Unit,
     onDownload: () -> Unit,
+    onSmartReorder: () -> Unit,
     onDismiss: () -> Unit,
     songs: List<Song> = emptyList(),
     playlistName: String = "Playlist",
@@ -431,6 +442,14 @@ fun AutoPlaylistMenu(
                             onDismiss()
                         },
                     )
+                } else {
+                    null
+                },
+                if (!isGuest && songs.size > 2) {
+                    smartReorderMenuItem {
+                        onSmartReorder()
+                        onDismiss()
+                    }
                 } else {
                     null
                 },

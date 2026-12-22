@@ -24,7 +24,13 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
+import android.net.Uri
+import com.metrolist.music.constants.AnalyzeOnMobileDataKey
 import com.metrolist.music.playback.audio.VolumeNormalizationAudioProcessor
+import com.metrolist.music.playback.mix.MixStreamSource
+import com.metrolist.music.playback.mix.SmartReorder
+import com.metrolist.music.playback.mix.TempoKey
+import com.metrolist.music.playback.mix.TempoKeyFetcher
 import com.metrolist.music.utils.safeDataStoreEdit
 import android.net.ConnectivityManager
 import android.os.Binder
@@ -286,6 +292,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -3931,26 +3938,24 @@ class MusicService :
                 CacheDataSource
                     .Factory()
                     .setCache(playerCache)
-                    .setUpstreamDataSourceFactory(
-                        DefaultDataSource.Factory(
-                            this,
-                            OkHttpDataSource.Factory(
-                                OkHttpClient
-                                    .Builder()
-                                    .proxy(YouTube.proxy)
-                                    .proxyAuthenticator { _, response ->
-                                        YouTube.proxyAuth?.let { auth ->
-                                            response.request
-                                                .newBuilder()
-                                                .header("Proxy-Authorization", auth)
-                                                .build()
-                                        } ?: response.request
-                                    }.build(),
-                            ),
-                        ),
-                    ),
+                    .setUpstreamDataSourceFactory(DefaultDataSource.Factory(this, createStreamDataSourceFactory())),
             ).setCacheWriteDataSinkFactory(null)
             .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
+
+    private fun createStreamDataSourceFactory(): DataSource.Factory =
+        OkHttpDataSource.Factory(
+            OkHttpClient
+                .Builder()
+                .proxy(YouTube.proxy)
+                .proxyAuthenticator { _, response ->
+                    YouTube.proxyAuth?.let { auth ->
+                        response.request
+                            .newBuilder()
+                            .header("Proxy-Authorization", auth)
+                            .build()
+                    } ?: response.request
+                }.build(),
+        )
 
     private var isSilenceSkipping = false
 
@@ -5868,6 +5873,130 @@ class MusicService :
     private fun mixAnalysisRepository(): MixAnalysisRepository =
         mixAnalysisRepository
             ?: MixAnalysisRepository(this, listOf(downloadCache, playerCache)).also { mixAnalysisRepository = it }
+
+    /** Tempo and key by song id, of every song analysed so far. */
+    val tempoKeys: StateFlow<Map<String, TempoKey>>
+        get() = mixAnalysisRepository().tempoKeys
+
+    private val tempoKeyFetcher by lazy {
+        TempoKeyFetcher(scope, mixAnalysisRepository(), ::canAnalyzeOnline, ::openStreamForAnalysis)
+    }
+
+    /** Finds the tempo and key of the songs that have none yet, in the background. */
+    fun requestTempoKeys(mediaIds: Collection<String>) = tempoKeyFetcher.request(mediaIds)
+
+    /** Whether songs may be fetched for analysis now: on Wi-Fi, unless mobile data is allowed too. */
+    fun canAnalyzeOnline(): Boolean =
+        isNetworkConnected.value && (!connectivityManager.isActiveNetworkMetered || dataStore.get(AnalyzeOnMobileDataKey, false))
+
+    /** The stream of [mediaId] at the playback quality, read outside the players and their caches. */
+    private suspend fun openStreamForAnalysis(mediaId: String): MixStreamSource? =
+        withContext(Dispatchers.IO) {
+            val song = database.songEntity(mediaId)
+            val playback =
+                InnerTubeXPlayer
+                    .playerResponseForPlayback(
+                        mediaId,
+                        audioQuality = audioQuality,
+                        connectivityManager = connectivityManager,
+                        contentHints = ContentHints(isExplicit = song?.explicit, isUploaded = song?.isUploaded),
+                    ).onFailure { Timber.tag(TAG).w(it, "No stream to analyse %s", mediaId) }
+                    .getOrNull() ?: return@withContext null
+            val length = playback.format.contentLength ?: return@withContext null
+            val stream =
+                CachedStreamUrl(
+                    url = playback.streamUrl,
+                    requestHeaders = playback.streamHeaders,
+                    clientName = playback.streamClient,
+                    requireBoundedRange = playback.requireBoundedRange,
+                    rangeChunkSizeBytes = playback.rangeChunkSizeBytes,
+                    useRangeChunks = playback.useRangeChunks,
+                )
+            val dataSourceFactory = createStreamDataSourceFactory()
+            MixStreamSource(length) { position, size ->
+                val bytes = ByteArray(size)
+                var read = 0
+                // Streams served in bounded chunks end each request early
+                while (read < size) {
+                    val dataSource = dataSourceFactory.createDataSource()
+                    try {
+                        val spec = DataSpec(Uri.EMPTY, position + read, (size - read).toLong())
+                        dataSource.open(spec.withResolvedStream(stream))
+                        val before = read
+                        while (read < size) {
+                            val count = dataSource.read(bytes, read, size - read)
+                            if (count == C.RESULT_END_OF_INPUT) break
+                            read += count
+                        }
+                        if (read == before) break
+                    } finally {
+                        dataSource.close()
+                    }
+                }
+                bytes.copyOf(read)
+            }
+        }
+
+    /**
+     * The order in which [mediaIds] mix well, starting with the first (see [SmartReorder]). Songs
+     * that aren't analysed yet come last, and are analysed in the background for the next time.
+     */
+    suspend fun smartOrder(mediaIds: List<String>): SmartOrder {
+        val known = mixAnalysisRepository().awaitTempoKeys()
+        val missing = mediaIds.filter { it !in known }.distinct()
+        requestTempoKeys(missing)
+        return SmartOrder(SmartReorder.order(mediaIds.map { known[it] }), missing.size)
+    }
+
+    /** @param notAnalyzed how many songs are last because they aren't analysed yet. */
+    class SmartOrder(
+        val indices: List<Int>,
+        val notAnalyzed: Int,
+    ) {
+        /** Nothing could be reordered. */
+        val isUnchanged: Boolean
+            get() = indices == indices.indices.toList()
+    }
+
+    /**
+     * Smart Reorder for the songs coming up after the current one, and after those the user picked
+     * to play next. Returns the order and a way back (null when nothing changed), or null when there is
+     * nothing to reorder.
+     */
+    suspend fun smartReorderQueue(): Pair<SmartOrder, (() -> Unit)?>? {
+        val windows = player.getQueueWindows()
+        val current = windows.indexOfFirst { it.firstPeriodIndex == player.currentMediaItemIndex }
+        if (current < 0) return null
+        val start = current + windows.drop(current + 1).takeWhile { it.mediaItem.isUserPick }.size
+        val songs = windows.drop(start)
+        val uids = windows.map { it.uid }
+        val order = smartOrder(songs.map { it.mediaItem.mediaId })
+        // Changed while the analyses were loading
+        if (player.getQueueWindows().map { it.uid } != uids) return null
+        if (order.isUnchanged) return order to null
+        val before = songs.drop(1)
+        val after = order.indices.drop(1).map { songs[it] }
+        if (player.shuffleModeEnabled) {
+            val oldOrder = windows.map { it.firstPeriodIndex }
+            player.setShuffleOrder(playOrder(windows.take(start + 1).map { it.firstPeriodIndex } + after.map { it.firstPeriodIndex }))
+            return order to {
+                if (player.shuffleModeEnabled && player.getQueueWindows().mapTo(HashSet()) { it.uid } == uids.toSet()) {
+                    player.setShuffleOrder(playOrder(oldOrder))
+                }
+            }
+        }
+        val from = start + 1
+        player.replaceMediaItems(from, windows.size, after.map { it.mediaItem })
+        val reorderedUids = player.getQueueWindows().map { it.uid }
+        return order to {
+            // Not once the queue has changed or playback has got into the reordered part
+            if (player.currentMediaItemIndex < from && player.getQueueWindows().map { it.uid } == reorderedUids) {
+                player.replaceMediaItems(from, windows.size, before.map { it.mediaItem })
+            }
+        }
+    }
+
+    private fun playOrder(indices: List<Int>) = DefaultShuffleOrder(indices.toIntArray(), System.currentTimeMillis())
 
     /** Analysis with its waveform for the transition editor, from the analysis cache or cached audio (Pending while not cached). */
     suspend fun mixAnalysis(

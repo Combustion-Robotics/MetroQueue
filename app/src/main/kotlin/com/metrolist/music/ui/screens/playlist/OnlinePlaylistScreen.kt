@@ -275,6 +275,7 @@ fun OnlinePlaylistScreen(
                             isActive = mediaMetadata?.id == songItem.id,
                             isPlaying = isPlaying,
                             isSelected = inSelectMode && songItem.id in selection,
+                            showTempoKey = !isPodcastPlaylist,
                             modifier =
                                 Modifier
                                     .combinedClickable(
@@ -724,6 +725,7 @@ private fun OnlinePlaylistHeader(
                             songs = songs,
                             coroutineScope = coroutineScope,
                             onDismiss = menuState::dismiss,
+                            showSmartReorder = !isPodcastPlaylist && songs.size > 2,
                         )
                     }
                 },

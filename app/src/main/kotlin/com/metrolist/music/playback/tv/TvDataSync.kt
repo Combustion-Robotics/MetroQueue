@@ -22,6 +22,7 @@ import com.metrolist.music.constants.MixTransitionStyle
 import com.metrolist.music.constants.MixTransitionStyleKey
 import com.metrolist.music.constants.PureBlackKey
 import com.metrolist.music.constants.SelectedThemeColorKey
+import com.metrolist.music.constants.ShowTempoKeyKey
 import com.metrolist.music.constants.SyncSettingsKey
 import com.metrolist.music.constants.SyncTombstonesKey
 import com.metrolist.music.db.MusicDatabase
@@ -101,6 +102,7 @@ private val SYNCED_SETTINGS: List<SyncedSetting<*>> =
         SyncedSetting(CrossfadeDurationKey) { it.takeUnless(JsonPrimitive::isString)?.floatOrNull?.takeIf { d -> d in MixDurationRange } },
         bool(CrossfadeOnSkipKey),
         bool(CrossfadeGaplessKey),
+        bool(ShowTempoKeyKey),
         enumName<LyricsEffects>(LyricsEffectsKey),
         bool(ExperimentalLyricsKey),
         bool(PureBlackKey),
