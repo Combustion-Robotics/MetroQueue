@@ -19,6 +19,7 @@ import java.io.File
  * @param incomingStartMs where the incoming song starts; null skips its silent intro.
  * @param tempoMatch whether the incoming song may play slightly faster or slower during the
  *   overlap when both tempos are known and close.
+ * @param curves the shapes the user drew; null plays [style] as it is.
  */
 @Serializable
 data class CustomTransition(
@@ -31,6 +32,7 @@ data class CustomTransition(
     val tempoMatch: Boolean = true,
     /** When it was last changed (epoch ms), for sync; 0 if before that was recorded. */
     val updatedAt: Long = 0L,
+    val curves: TransitionCurves? = null,
 ) {
     val key: String get() = pairKey(fromId, toId)
 

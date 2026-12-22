@@ -56,6 +56,7 @@ object CustomTransitionPlanner {
             allowEarlyStart = false,
             echoDelayMs = tail?.let(SmartMixPlanner::echoDelayMs),
             incomingSpeed = SmartMixPlanner.nudgeSpeed(tempoRatio),
+            curves = transition.curves,
         )
     }
 

@@ -81,6 +81,7 @@ import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.MixMode
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.mix.CurveKind
 import com.metrolist.music.playback.mix.CustomTransition
 import com.metrolist.music.playback.mix.CustomTransitionPlanner
 import com.metrolist.music.playback.mix.Harmony
@@ -92,6 +93,7 @@ import com.metrolist.music.playback.mix.SmartMixFallback
 import com.metrolist.music.playback.mix.SmartMixPlanner
 import com.metrolist.music.playback.mix.StyleReason
 import com.metrolist.music.playback.mix.TempoFit
+import com.metrolist.music.playback.mix.TransitionCurves
 import com.metrolist.music.playback.mix.TransitionPlan
 import com.metrolist.music.playback.mix.TransitionSource
 import com.metrolist.music.playback.mix.TransitionStyle
@@ -174,6 +176,9 @@ private fun TransitionEditor(
     var endMs by remember { mutableStateOf(saved?.outgoingEndMs) }
     var startMs by remember { mutableStateOf(saved?.incomingStartMs) }
     var tempoMatch by remember { mutableStateOf(saved?.tempoMatch ?: true) }
+    var curves by remember { mutableStateOf(saved?.curves) }
+    var curveKind by rememberSaveable { mutableStateOf(CurveKind.VOLUME) }
+    var customizing by rememberSaveable { mutableStateOf(false) }
     var snapToBeats by rememberSaveable { mutableStateOf(true) }
     var confirmDiscard by remember { mutableStateOf(false) }
 
@@ -208,6 +213,13 @@ private fun TransitionEditor(
     val autoEndMs = tail?.endOfAudioMs ?: fromDurationMs
     val autoStartMs = head?.let(SmartMixPlanner::introSkipMs) ?: 0L
     val cut = effectiveStyle == TransitionStyle.CUT
+    val shownCurves = remember(curves, effectiveStyle) { curves ?: TransitionCurves.of(effectiveStyle) }
+
+    // Curves belong to a style, so one still on Auto is settled
+    fun changeCurves(changed: TransitionCurves) {
+        style = effectiveStyle
+        curves = changed
+    }
 
     // Follows playback, so the transition can be replayed once it has happened
     var previewMode by remember { mutableStateOf(playerConnection.player.previewMode(from.id, to.id)) }
@@ -225,6 +237,10 @@ private fun TransitionEditor(
                 head = head,
                 autoEndMs = autoEndMs,
                 autoIncomingStartMs = autoStartMs,
+                curves = shownCurves,
+                hasOwnCurves = curves != null,
+                curveKind = curveKind,
+                customizing = customizing && !cut,
             )
         } else {
             null
@@ -254,9 +270,10 @@ private fun TransitionEditor(
             durationMs != saved?.durationMs ||
             endMs != saved?.outgoingEndMs ||
             startMs != saved?.incomingStartMs ||
-            tempoMatch != (saved?.tempoMatch ?: true)
+            tempoMatch != (saved?.tempoMatch ?: true) ||
+            curves != saved?.curves
 
-    fun edited() = CustomTransition(from.id, to.id, effectiveStyle, effectiveDurationMs, endMs, startMs, tempoMatch)
+    fun edited() = CustomTransition(from.id, to.id, effectiveStyle, effectiveDurationMs, endMs, startMs, tempoMatch, curves = curves)
 
     // What plays: the engine's plan while these songs play in a row, else (or with unsaved edits) an estimate
     var livePlan by remember { mutableStateOf<PlannedTransition?>(null) }
@@ -330,6 +347,7 @@ private fun TransitionEditor(
                                 endMs = null
                                 startMs = null
                                 tempoMatch = true
+                                curves = null
                                 if (saved != null) {
                                     repository.remove(from.id, to.id)
                                     saved = null
@@ -421,6 +439,7 @@ private fun TransitionEditor(
                         onEndChange = { endMs = it },
                         onDurationChange = { durationMs = it },
                         onIncomingStartChange = { startMs = it },
+                        onCurvesChange = ::changeCurves,
                         modifier =
                             Modifier
                                 .fillMaxWidth()
@@ -455,6 +474,17 @@ private fun TransitionEditor(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
+                    if (!cut) {
+                        CurveControls(
+                            curves = shownCurves,
+                            kind = curveKind,
+                            customizing = customizing,
+                            onCurvesChange = ::changeCurves,
+                            onKindChange = { curveKind = it },
+                            onCustomizingChange = { customizing = it },
+                        )
+                    }
+
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (!cut) {
@@ -484,7 +514,10 @@ private fun TransitionEditor(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = style == null,
-                            onClick = { style = null },
+                            onClick = {
+                                style = null
+                                curves = null
+                            },
                             label = {
                                 Text(
                                     suggestion?.let {
@@ -496,7 +529,10 @@ private fun TransitionEditor(
                         TransitionStyle.entries.forEach {
                             FilterChip(
                                 selected = it == style,
-                                onClick = { style = it },
+                                onClick = {
+                                    style = it
+                                    curves = null
+                                },
                                 label = { Text(stringResource(it.labelRes)) },
                             )
                         }
