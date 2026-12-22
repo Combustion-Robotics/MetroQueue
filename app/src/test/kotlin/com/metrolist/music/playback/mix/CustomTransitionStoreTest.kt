@@ -17,6 +17,7 @@ class CustomTransitionStoreTest {
         listOf(
             CustomTransition("a", "b", TransitionStyle.ECHO, 8_000L, outgoingEndMs = 200_500L, incomingStartMs = 1_250L, tempoMatch = false),
             CustomTransition("b", "c", TransitionStyle.CUT, 0L),
+            CustomTransition("c", "d", TransitionStyle.FILTER, curves = TransitionCurves.of(TransitionStyle.FILTER)),
         )
 
     @Test
@@ -31,6 +32,11 @@ class CustomTransitionStoreTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `transitions without curves are stored as before`() {
+        assertTrue("curves" !in CustomTransitionStore.encode(transitions.filter { it.curves == null }))
     }
 
     @Test

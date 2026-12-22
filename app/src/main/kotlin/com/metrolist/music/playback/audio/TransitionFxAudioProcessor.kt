@@ -9,6 +9,13 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.metrolist.music.playback.mix.CurveKind
+import com.metrolist.music.playback.mix.SongCurves
+import com.metrolist.music.playback.mix.at
+import com.metrolist.music.playback.mix.eqGainDb
+import com.metrolist.music.playback.mix.highPassHz
+import com.metrolist.music.playback.mix.isFlat
+import com.metrolist.music.playback.mix.lowPassHz
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -40,6 +47,9 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
 
         /** Outgoing: high-pass sweep with a slight gain lift. Incoming: bass held back until the drop. */
         RISE,
+
+        /** Only the EQ and filter curves given to [start]; with [ECHO] they come before the echo. */
+        CURVES,
     }
 
     enum class Role {
@@ -53,6 +63,7 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
         // 0 while primed: hold the effect's starting state until start()
         val durationMs: Long,
         val echoDelayMs: Long,
+        val curves: SongCurves?,
     )
 
     @Volatile private var command: Command? = null
@@ -81,6 +92,12 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
     private val bassFilter = RetunableBiquadFilter(MAX_CHANNELS)
     private var holdsBass = false
 
+    // The user's shapes: [filter] and one EQ band each, skipped while flat
+    private var curves: SongCurves? = null
+    private val eqBands = Array(EQ_BANDS.size) { RetunableBiquadFilter(MAX_CHANNELS) }
+    private val eqActive = BooleanArray(EQ_BANDS.size)
+    private var filterActive = false
+
     private var delayLine = FloatArray(0)
     private var delayCapacityFrames = 0
     private var delayFrames = 1
@@ -92,21 +109,24 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
     fun prime(
         effect: Effect,
         role: Role,
+        curves: SongCurves? = null,
     ) {
-        command = Command(effect, role, 0L, DEFAULT_ECHO_DELAY_MS)
+        command = Command(effect, role, 0L, DEFAULT_ECHO_DELAY_MS, curves)
     }
 
     /**
      * Runs [effect] over [durationMs] of media time. Continues a matching [prime], otherwise
-     * starts from the current position. [echoDelayMs] (up to 1 s) sets the echo's repeat interval.
+     * starts from the current position. [echoDelayMs] (up to 1 s) sets the echo's repeat interval;
+     * [curves] are for [Effect.CURVES] and [Effect.ECHO].
      */
     fun start(
         effect: Effect,
         role: Role,
         durationMs: Long,
         echoDelayMs: Long? = null,
+        curves: SongCurves? = null,
     ) {
-        command = Command(effect, role, durationMs.coerceAtLeast(1L), echoDelayMs ?: DEFAULT_ECHO_DELAY_MS)
+        command = Command(effect, role, durationMs.coerceAtLeast(1L), echoDelayMs ?: DEFAULT_ECHO_DELAY_MS, curves)
     }
 
     /** Ramps any effect out and returns to pass-through. */
@@ -164,6 +184,9 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
             effect = nextEffect
             role = next.role
         }
+        curves = next.curves
+        for (i in eqActive.indices) eqActive[i] = next.curves?.get(EQ_BANDS[i])?.isFlat == false
+        filterActive = next.curves?.filter?.isFlat == false
         durationFrames = if (next.durationMs > 0L) (next.durationMs * sampleRate / 1000).coerceAtLeast(1L) else 0L
         delayFrames = (next.echoDelayMs * sampleRate / 1000).toInt().coerceIn(1, (delayCapacityFrames - 1).coerceAtLeast(1))
         blockFramesLeft = 0
@@ -190,7 +213,8 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
                 index += Short.SIZE_BYTES
                 val wet =
                     when {
-                        activeEffect == Effect.ECHO -> echo(dry, channel, readFrame)
+                        activeEffect == Effect.ECHO -> echo(shape(dry, channel), channel, readFrame)
+                        activeEffect == Effect.CURVES -> shape(dry, channel)
                         holdsBass -> bassFilter.process(filter.process(dry, channel), channel) * gain
                         else -> filter.process(dry, channel) * gain
                     }
@@ -199,14 +223,49 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
             }
             if (activeEffect == Effect.ECHO) {
                 delayWriteFrame = if (delayWriteFrame + 1 == delayCapacityFrames) 0 else delayWriteFrame + 1
-            } else {
-                filter.advance()
-                if (holdsBass) bassFilter.advance()
             }
+            filter.advance()
+            if (holdsBass) bassFilter.advance()
+            if (curves != null) for (band in eqBands) band.advance()
             positionFrames++
             blockFramesLeft--
         }
         input.position(index)
+    }
+
+    /** [sample] through the user's EQ and filter curves, if any. */
+    private fun shape(
+        sample: Double,
+        channel: Int,
+    ): Double {
+        if (curves == null) return sample
+        var shaped = sample
+        for (i in eqBands.indices) {
+            if (eqActive[i]) shaped = eqBands[i].process(shaped, channel)
+        }
+        return if (filterActive) filter.process(shaped, channel) else shaped
+    }
+
+    private fun tuneCurves(
+        shapes: SongCurves,
+        progress: Double,
+    ) {
+        for (i in eqBands.indices) {
+            eqBands[i].tune(
+                EQ_TYPES[i],
+                sampleRate,
+                EQ_HZ[i],
+                EQ_Q[i],
+                BLOCK_FRAMES,
+                eqGainDb(shapes[EQ_BANDS[i]].at(progress)),
+            )
+        }
+        val open = shapes.filter.at(progress)
+        if (role == Role.OUTGOING) {
+            tuneFilter(RetunableBiquadFilter.Type.HIGH_PASS, highPassHz(open), 0.9)
+        } else {
+            tuneFilter(RetunableBiquadFilter.Type.LOW_PASS, lowPassHz(open), BUTTERWORTH_Q)
+        }
     }
 
     private fun echo(
@@ -252,6 +311,7 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
             }
         var targetGain = 1.0
         var handBack = 1.0
+        curves?.let { tuneCurves(it, progress) }
         when (effect) {
             Effect.FILTER ->
                 if (role == Role.OUTGOING) {
@@ -281,6 +341,9 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
                 targetGain = 1.0 - fade * fade * (3.0 - 2.0 * fade)
             }
 
+            // The incoming curves end untouched, so only a filter's last trace is left to blend out
+            Effect.CURVES -> if (role == Role.INCOMING) handBack = 1.0 - ramp(progress, 0.98, 1.0)
+
             null -> Unit
         }
         mixStep = (amount * handBack - mix) / BLOCK_FRAMES
@@ -307,6 +370,8 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
         filter.clear()
         bassFilter.clear()
         holdsBass = false
+        for (band in eqBands) band.clear()
+        curves = null
         clearEcho()
     }
 
@@ -349,6 +414,7 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
         blockFramesLeft = 0
         filter.reset()
         bassFilter.reset()
+        for (band in eqBands) band.reset()
         clearEcho()
     }
 
@@ -382,7 +448,17 @@ class TransitionFxAudioProcessor : BaseAudioProcessor() {
         const val BASS_SWAP_TO = 0.55
         const val SOFT_CLIP_KNEE = 0.9
 
-        val STOP = Command(null, Role.OUTGOING, 0L, DEFAULT_ECHO_DELAY_MS)
+        val EQ_BANDS = arrayOf(CurveKind.LOW, CurveKind.MID, CurveKind.HIGH)
+        val EQ_TYPES =
+            arrayOf(
+                RetunableBiquadFilter.Type.LOW_SHELF,
+                RetunableBiquadFilter.Type.PEAK,
+                RetunableBiquadFilter.Type.HIGH_SHELF,
+            )
+        val EQ_HZ = doubleArrayOf(200.0, 1_000.0, 4_000.0)
+        val EQ_Q = doubleArrayOf(BUTTERWORTH_Q, 0.5, BUTTERWORTH_Q)
+
+        val STOP = Command(null, Role.OUTGOING, 0L, DEFAULT_ECHO_DELAY_MS, null)
 
         fun sweep(
             fromHz: Double,

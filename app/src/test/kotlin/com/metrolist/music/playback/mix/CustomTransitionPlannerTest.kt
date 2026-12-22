@@ -12,6 +12,16 @@ import org.junit.Test
 
 class CustomTransitionPlannerTest {
     @Test
+    fun `curves are played as drawn`() {
+        val curves = VolumePreset.QUICK_SWAP.applyTo(TransitionCurves())
+        val transition = CustomTransition("a", "b", TransitionStyle.ECHO, 6_000L, curves = curves)
+
+        val plan = CustomTransitionPlanner.plan(transition, TRACK_MS, tail(), head(), allowTempoNudge = true)!!
+
+        assertEquals(curves, plan.curves)
+    }
+
+    @Test
     fun `pinned positions are used as set`() {
         val transition =
             CustomTransition("a", "b", TransitionStyle.FILTER, 6_000L, outgoingEndMs = 200_000L, incomingStartMs = 12_000L)

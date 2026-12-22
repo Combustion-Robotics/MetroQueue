@@ -37,6 +37,7 @@ enum class TransitionStyle {
  *   null uses the default.
  * @param incomingSpeed playback speed of the incoming track during the overlap, e.g. 1.03 to match
  *   the outgoing tempo; it returns to normal speed in a few steps afterwards.
+ * @param curves shapes to play instead of the style's own; null plays [style] as it is.
  */
 data class TransitionPlan(
     val startPositionMs: Long,
@@ -46,6 +47,7 @@ data class TransitionPlan(
     val allowEarlyStart: Boolean = true,
     val echoDelayMs: Long? = null,
     val incomingSpeed: Float = 1f,
+    val curves: TransitionCurves? = null,
 ) {
     /**
      * This transition started no earlier than [earliestStartMs], for a plan that is only ready

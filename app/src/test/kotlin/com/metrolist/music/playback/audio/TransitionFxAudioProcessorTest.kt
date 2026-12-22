@@ -7,6 +7,10 @@ package com.metrolist.music.playback.audio
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import com.metrolist.music.playback.audio.TransitionFxAudioProcessor.Effect
+import com.metrolist.music.playback.audio.TransitionFxAudioProcessor.Role
+import com.metrolist.music.playback.mix.CurvePoint
+import com.metrolist.music.playback.mix.SongCurves
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -105,6 +109,54 @@ class TransitionFxAudioProcessorTest {
     }
 
     @Test
+    fun `a low curve at zero takes out the bass and leaves the highs`() {
+        val curves = SongCurves(low = held(0f))
+        assertTrue(levelWith(curves, Role.OUTGOING, TONE_BASS_HZ) < 0.1)
+        assertEquals(1.0, levelWith(curves, Role.OUTGOING, TONE_HIGH_HZ), 0.05)
+    }
+
+    @Test
+    fun `a high curve at zero takes out the highs and leaves the bass`() {
+        val curves = SongCurves(high = held(0f))
+        assertTrue(levelWith(curves, Role.OUTGOING, TONE_HIGH_HZ) < 0.1)
+        assertEquals(1.0, levelWith(curves, Role.OUTGOING, TONE_BASS_HZ), 0.05)
+    }
+
+    @Test
+    fun `a mid curve at zero takes out the mids`() {
+        assertTrue(levelWith(SongCurves(mid = held(0f)), Role.INCOMING, 1_000.0) < 0.1)
+    }
+
+    @Test
+    fun `a closed filter curve cuts the lows of the outgoing and the highs of the incoming song`() {
+        val curves = SongCurves(filter = held(0f))
+        assertTrue(levelWith(curves, Role.OUTGOING, TONE_BASS_HZ) < 0.1)
+        assertTrue(levelWith(curves, Role.INCOMING, TONE_HIGH_HZ) < 0.1)
+        assertTrue(levelWith(curves, Role.INCOMING, TONE_BASS_HZ) > 0.9)
+    }
+
+    @Test
+    fun `an echo with curves still echoes and follows them`() {
+        val processor = configuredProcessor()
+        processor.start(Effect.ECHO, Role.OUTGOING, durationMs = 2_000, echoDelayMs = 250, curves = SongCurves(low = held(0f)))
+        // The dry signal has faded by 60%; only repeats of the first half are left
+        repeat(16) { process(processor, tone(TONE_HIGH_HZ, 0.5, FRAMES_PER_BUFFER)) }
+        assertTrue(rms(process(processor, ShortArray(FRAMES_PER_BUFFER * CHANNELS))) > 0)
+
+        assertTrue(levelWith(SongCurves(low = held(0f)), Role.OUTGOING, TONE_BASS_HZ, Effect.ECHO) < 0.1)
+    }
+
+    @Test
+    fun `an incoming song ends its curves bit-exact`() {
+        val processor = configuredProcessor()
+        processor.start(Effect.CURVES, Role.INCOMING, durationMs = 200, curves = SongCurves(low = held(0f)))
+        val input = tone(TONE_LOW_HZ, 0.5, FRAMES_PER_BUFFER)
+        repeat(10) { process(processor, input) }
+
+        assertArrayEquals(input, process(processor, input))
+    }
+
+    @Test
     fun `retunable filter passes DC and stays stable while sweeping`() {
         val filter = RetunableBiquadFilter(1)
         var output = 0.0
@@ -119,6 +171,22 @@ class TransitionFxAudioProcessorTest {
 
         assertTrue(output.isFinite())
         assertEquals(0.5, output, 1e-3)
+    }
+
+    private fun held(value: Float) = List(3) { CurvePoint(it / 2f, value) }
+
+    /** Output level relative to the input early in a long transition with [curves], once settled. */
+    private fun levelWith(
+        curves: SongCurves,
+        role: Role,
+        frequencyHz: Double,
+        effect: Effect = Effect.CURVES,
+    ): Double {
+        val processor = configuredProcessor()
+        processor.start(effect, role, durationMs = 60_000, curves = curves)
+        repeat(5) { process(processor, tone(frequencyHz, 0.5, FRAMES_PER_BUFFER, startFrame = it * FRAMES_PER_BUFFER)) }
+        val input = tone(frequencyHz, 0.5, FRAMES_PER_BUFFER, startFrame = 5 * FRAMES_PER_BUFFER)
+        return rms(process(processor, input)) / rms(input)
     }
 
     private fun configuredProcessor(): TransitionFxAudioProcessor =

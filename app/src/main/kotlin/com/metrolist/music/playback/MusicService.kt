@@ -230,9 +230,12 @@ import com.metrolist.music.playback.mix.MixRegion
 import com.metrolist.music.playback.mix.PlannedTransition
 import com.metrolist.music.playback.mix.SmartMixFallback
 import com.metrolist.music.playback.mix.SmartMixPlanner
+import com.metrolist.music.playback.mix.SongCurves
+import com.metrolist.music.playback.mix.TransitionCurves
 import com.metrolist.music.playback.mix.TransitionPlan
 import com.metrolist.music.playback.mix.TransitionSource
 import com.metrolist.music.playback.mix.TransitionStyle
+import com.metrolist.music.playback.mix.at
 import com.metrolist.music.playback.queues.EmptyQueue
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.Queue
@@ -493,10 +496,15 @@ class MusicService :
         applyPlayerVolumes(calculateEffectiveVolume())
     }
 
-    // During a crossfade both players follow the fade curve, scaled by the effective volume
+    // During a crossfade both players follow the fade (or the user's volume curves), scaled by the effective volume
     private fun applyPlayerVolumes(effectiveVolume: Float) {
         if (!isCrossfading) {
             player.volume = effectiveVolume
+            return
+        }
+        crossfadeCurves?.let {
+            player.volume = effectiveVolume * it.incoming.volume.at(crossfadeProgress.toDouble()).toFloat()
+            fadingPlayer?.volume = effectiveVolume * it.outgoing.volume.at(crossfadeProgress.toDouble()).toFloat()
             return
         }
         val remaining = 1f - crossfadeProgress
@@ -523,6 +531,7 @@ class MusicService :
     private var fadingPlayer: ExoPlayer? = null
     private var isCrossfading = false
     private var crossfadeProgress = 0f
+    private var crossfadeCurves: TransitionCurves? = null
     private val crossfadeSyncListener =
         object : Player.Listener {
             // The outgoing track pauses and resumes with the incoming one, but keeps playing while that one buffers
@@ -5361,7 +5370,7 @@ class MusicService :
 
         // A track shorter than the overlap would need a third player; wait for the fade to finish.
         if (secondaryPlayer == null && !isCrossfading && target.mediaId != failedIncomingMediaId) {
-            prepareIncomingPlayer(target, plan.style, scanIntro = plan.incomingStartMs == null, startMs = plan.incomingStartMs)
+            prepareIncomingPlayer(target, plan, scanIntro = plan.incomingStartMs == null, startMs = plan.incomingStartMs)
         }
         crossfadeMessage = sendAtPosition(plan.startPositionMs) {
             if (player.currentMediaItem?.mediaId == currentMediaId) startAutoCrossfade()
@@ -5758,9 +5767,7 @@ class MusicService :
         incoming: ExoPlayer,
         plan: TransitionPlan,
     ) {
-        val fx = playerTransitionFx[incoming]
-        val effect = plan.style.fxEffect()
-        if (effect != null) fx?.prime(effect, TransitionFxAudioProcessor.Role.INCOMING) else fx?.stop()
+        primeIncomingFx(incoming, plan)
         val startMs = plan.incomingStartMs ?: return
         // The analysis replaces the intro scan, which may be playing the muted player
         introScanJob?.cancel()
@@ -5978,7 +5985,7 @@ class MusicService :
     /** Creates the paused, silent incoming player for [target] so the transition can start instantly. */
     private fun prepareIncomingPlayer(
         target: MediaItem,
-        style: TransitionStyle,
+        plan: TransitionPlan,
         scanIntro: Boolean,
         startMs: Long? = null,
     ) {
@@ -5986,7 +5993,7 @@ class MusicService :
         smartMixState?.takeIf { it.toId == target.mediaId }?.headPrefetch?.cancel()
         val incoming = createExoPlayer()
         // Before it pre-rolls, so its first buffered audio already has the effect's starting state
-        style.fxEffect()?.let { playerTransitionFx[incoming]?.prime(it, TransitionFxAudioProcessor.Role.INCOMING) }
+        primeIncomingFx(incoming, plan)
         incoming.addListener(secondaryPlayerListener)
         if (startMs != null) incoming.setMediaItem(target, startMs) else incoming.setMediaItem(target)
         incoming.playbackParameters = player.playbackParameters
@@ -6086,7 +6093,7 @@ class MusicService :
     ): ExoPlayer? {
         if (secondaryTargetMediaId != target.mediaId) {
             releaseIncomingPlayer()
-            prepareIncomingPlayer(target, plan.style, scanIntro = false, startMs = plan.incomingStartMs)
+            prepareIncomingPlayer(target, plan, scanIntro = false, startMs = plan.incomingStartMs)
         }
         val incoming = secondaryPlayer ?: return null
 
@@ -6177,6 +6184,7 @@ class MusicService :
         fadingPlayer?.addListener(fadingPlayerListener)
 
         crossfadeProgress = 0f
+        crossfadeCurves = plan.curves
         applyEffectiveVolume()
         player.addListener(crossfadeSyncListener)
 
@@ -6228,15 +6236,16 @@ class MusicService :
                     return@launch
                 }
                 val speed = fadingPlayer?.playbackParameters?.speed?.coerceAtLeast(0.01f) ?: 1f
-                val stepTime = (plan.durationMs / speed).toLong() / CROSSFADE_STEPS
+                val steps = if (plan.curves != null) (plan.durationMs / CURVE_STEP_MS).toInt().coerceAtLeast(CROSSFADE_STEPS) else CROSSFADE_STEPS
+                val stepTime = (plan.durationMs / speed).toLong() / steps
 
-                for (i in 0..CROSSFADE_STEPS) {
+                for (i in 0..steps) {
                     while (!player.isPlaying) {
                         delay(100)
                     }
                     // Effects start with the volume ramp, once the incoming track is audible
                     if (i == 0) startTransitionFx(plan)
-                    crossfadeProgress = i / CROSSFADE_STEPS.toFloat()
+                    crossfadeProgress = i / steps.toFloat()
                     applyEffectiveVolume()
                     delay(stepTime)
                 }
@@ -6247,12 +6256,35 @@ class MusicService :
     }
 
     private fun startTransitionFx(plan: TransitionPlan) {
-        val effect = plan.style.fxEffect()
         fun TransitionFxAudioProcessor.arm(role: TransitionFxAudioProcessor.Role) {
-            if (effect != null) start(effect, role, plan.durationMs, plan.echoDelayMs) else stop()
+            val effect = plan.fxEffect(role)
+            if (effect != null) start(effect, role, plan.durationMs, plan.echoDelayMs, plan.curves?.get(role)) else stop()
         }
         fadingPlayer?.let { playerTransitionFx[it] }?.arm(TransitionFxAudioProcessor.Role.OUTGOING)
         playerTransitionFx[player]?.arm(TransitionFxAudioProcessor.Role.INCOMING)
+    }
+
+    /** Holds the starting state of [plan]'s effect on [incoming], if it has one. */
+    private fun primeIncomingFx(
+        incoming: ExoPlayer,
+        plan: TransitionPlan,
+    ) {
+        val fx = playerTransitionFx[incoming] ?: return
+        val role = TransitionFxAudioProcessor.Role.INCOMING
+        val effect = plan.fxEffect(role)
+        if (effect != null) fx.prime(effect, role, plan.curves?.get(role)) else fx.stop()
+    }
+
+    private operator fun TransitionCurves.get(role: TransitionFxAudioProcessor.Role): SongCurves =
+        if (role == TransitionFxAudioProcessor.Role.OUTGOING) outgoing else incoming
+
+    private fun TransitionPlan.fxEffect(role: TransitionFxAudioProcessor.Role): TransitionFxAudioProcessor.Effect? {
+        val song = curves?.get(role) ?: return style.fxEffect()
+        return when {
+            style == TransitionStyle.ECHO && role == TransitionFxAudioProcessor.Role.OUTGOING -> TransitionFxAudioProcessor.Effect.ECHO
+            song.hasFx -> TransitionFxAudioProcessor.Effect.CURVES
+            else -> null
+        }
     }
 
     private fun TransitionStyle.fxEffect(): TransitionFxAudioProcessor.Effect? =
@@ -6338,6 +6370,9 @@ class MusicService :
         const val MAX_RETRY_COUNT = 10
 
         private const val CROSSFADE_STEPS = 20
+
+        // Drawn volume curves can be steep, so they are followed in finer steps
+        private const val CURVE_STEP_MS = 50L
         private const val MANUAL_SKIP_START_TIMEOUT_MS = 500L
         private const val INCOMING_READY_POLL_MS = 50L
         private const val CUT_END_MARGIN_MS = 150L

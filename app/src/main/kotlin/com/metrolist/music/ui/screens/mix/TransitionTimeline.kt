@@ -46,11 +46,15 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.metrolist.music.playback.mix.Curve
+import com.metrolist.music.playback.mix.CurveKind
 import com.metrolist.music.playback.mix.CustomTransition
 import com.metrolist.music.playback.mix.MixAnalysis
 import com.metrolist.music.playback.mix.MixWaveform
 import com.metrolist.music.playback.mix.SmartMixPlanner
+import com.metrolist.music.playback.mix.TransitionCurves
 import com.metrolist.music.playback.mix.TransitionStyle
+import com.metrolist.music.playback.mix.withPoint
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -64,6 +68,8 @@ import kotlin.math.roundToLong
  * song starts playing from [incomingStartMs] at [transitionStartMs].
  *
  * @param durationMs the overlap, 0 for a cut.
+ * @param curves what the lanes draw [curveKind] of; [hasOwnCurves] is false while they only stand in for [style].
+ * @param customizing whether the curve's points can be dragged.
  */
 @Immutable
 internal class TimelineModel(
@@ -77,8 +83,14 @@ internal class TimelineModel(
     val head: MixAnalysis?,
     val autoEndMs: Long,
     val autoIncomingStartMs: Long,
+    val curves: TransitionCurves,
+    val hasOwnCurves: Boolean,
+    val curveKind: CurveKind,
+    val customizing: Boolean,
 ) {
     val transitionStartMs: Long get() = endMs - durationMs
+
+    fun curve(outgoing: Boolean): Curve = (if (outgoing) curves.outgoing else curves.incoming)[curveKind]
 
     fun incomingToTimeline(positionMs: Double): Double = transitionStartMs + positionMs - incomingStartMs
 }
@@ -87,7 +99,8 @@ internal class TimelineModel(
  * Two waveform lanes on a shared time axis: the end of the outgoing song on top, the start of the
  * incoming one below. Dragging the lower lane picks where the incoming song starts, the handles
  * between the lanes set the overlap and where the outgoing song ends; pinch zooms, dragging the
- * top lane scrolls and a double tap fits the transition back into view.
+ * top lane scrolls and a double tap fits the transition back into view. The curves' points can be
+ * dragged while [TimelineModel.customizing].
  *
  * @param tailStatus shown in the top lane instead of a waveform, when it has none.
  * @param playheadMs the playing position on the time axis, read while drawing only.
@@ -102,6 +115,7 @@ internal fun TransitionTimeline(
     onEndChange: (Long) -> Unit,
     onDurationChange: (Long) -> Unit,
     onIncomingStartChange: (Long) -> Unit,
+    onCurvesChange: (TransitionCurves) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -113,6 +127,7 @@ internal fun TransitionTimeline(
     val onEnd by rememberUpdatedState(onEndChange)
     val onDuration by rememberUpdatedState(onDurationChange)
     val onIncomingStart by rememberUpdatedState(onIncomingStartChange)
+    val onCurves by rememberUpdatedState(onCurvesChange)
     // Reused for the volume curves, which change with every drag
     val curvePath = remember { Path() }
 
@@ -129,10 +144,12 @@ internal fun TransitionTimeline(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val geometry = Geometry(size.height.toFloat(), this)
                         val start = current
-                        val target = hitTest(down.position, start, viewport, geometry, HANDLE_TOUCH_RADIUS.toPx())
+                        val point = hitTestPoint(down.position, start, viewport, geometry, HANDLE_TOUCH_RADIUS.toPx())
+                        val target = if (point != null) DragTarget.POINT else hitTest(down.position, start, viewport, geometry, HANDLE_TOUCH_RADIUS.toPx())
                         val touchSlop = viewConfiguration.touchSlop
                         val snapPx = SNAP_DISTANCE.toPx()
                         var dragOriginX = Float.NaN
+                        var dragOriginY = Float.NaN
                         var zooming = false
                         var lastSnap: Double? = null
                         var upTimeMs = down.uptimeMillis
@@ -171,10 +188,15 @@ internal fun TransitionTimeline(
                             if (dragOriginX.isNaN()) {
                                 val dx = change.position.x - down.position.x
                                 val dy = change.position.y - down.position.y
-                                // Leave vertical drags to the scrolling screen
-                                if (abs(dy) > touchSlop && abs(dy) > abs(dx)) return@awaitEachGesture
-                                if (abs(dx) <= touchSlop) continue
+                                if (point != null) {
+                                    if (max(abs(dx), abs(dy)) <= touchSlop) continue
+                                } else {
+                                    // Leave vertical drags to the scrolling screen
+                                    if (abs(dy) > touchSlop && abs(dy) > abs(dx)) return@awaitEachGesture
+                                    if (abs(dx) <= touchSlop) continue
+                                }
                                 dragOriginX = change.position.x
+                                dragOriginY = change.position.y
                             }
                             val stepX = change.position.x - change.previousPosition.x
                             change.consume()
@@ -182,6 +204,15 @@ internal fun TransitionTimeline(
                             val deltaMs = (change.position.x - dragOriginX) / viewport.pxPerMs.toDouble()
                             when (target) {
                                 DragTarget.PAN -> viewport.pan(stepX, m)
+                                DragTarget.POINT -> {
+                                    val (outgoing, index) = point ?: return@awaitEachGesture
+                                    val curve = start.curve(outgoing)
+                                    val raw = start.transitionStartMs + curve[index].t * start.durationMs + deltaMs
+                                    val beats = listOfNotNull(m.tail?.nearestBeat(raw), m.nearestIncomingBeat(raw))
+                                    val t = (snapped(raw, beats) - start.transitionStartMs) / start.durationMs
+                                    val v = curve[index].v - (change.position.y - dragOriginY) / geometry.curveHeight
+                                    onCurves(m.withCurve(outgoing, curve.withPoint(index, t.toFloat(), v, outgoing)))
+                                }
                                 DragTarget.END -> {
                                     val maxEnd = m.outgoingDurationMs.toDouble()
                                     val minEnd = if (m.style == TransitionStyle.CUT) 0.0 else min(m.durationMs.toDouble(), maxEnd)
@@ -253,16 +284,32 @@ internal fun TransitionTimeline(
 
             drawStyleHint(m, xStart, xEnd, geometry, viewport, outgoingColor, incomingColor)
 
-            val inset = CURVE_INSET.toPx()
             val strokeWidth = CURVE_WIDTH.toPx()
-            drawVolumeCurve(curvePath, xStart, xEnd, laneA + inset, laneHeight - 2 * inset, fadeIn = false)
-            drawPath(curvePath, outgoingColor, style = Stroke(strokeWidth))
-            drawVolumeCurve(curvePath, xStart, xEnd, laneB + inset, laneHeight - 2 * inset, fadeIn = true)
-            drawPath(curvePath, incomingColor, style = Stroke(strokeWidth))
+            // The engine's own fade, unless there are curves or another one is looked at
+            val ownFade = cut || (!m.hasOwnCurves && !m.customizing && m.curveKind == CurveKind.VOLUME)
+            for (outgoing in listOf(true, false)) {
+                val top = geometry.curveTop(outgoing)
+                if (ownFade) {
+                    drawVolumeCurve(curvePath, xStart, xEnd, top, geometry.curveHeight, fadeIn = !outgoing)
+                } else {
+                    drawCurve(curvePath, m, outgoing, xStart, xEnd, top, geometry.curveHeight)
+                }
+                drawPath(curvePath, if (outgoing) outgoingColor else incomingColor, style = Stroke(strokeWidth))
+            }
 
             val markerWidth = MARKER_WIDTH.toPx()
             if (!cut) drawHandle(xStart, laneA, bottom, geometry.gapCenter, incomingColor, markerWidth)
             drawHandle(xEnd, laneA, bottom, geometry.gapCenter, outgoingColor, markerWidth)
+
+            if (m.customizing) {
+                for (outgoing in listOf(true, false)) {
+                    m.curve(outgoing).indices.forEach {
+                        val center = pointPosition(m, outgoing, it, viewport, geometry)
+                        drawCircle(colors.surface, POINT_RADIUS.toPx() + markerWidth, center)
+                        drawCircle(if (outgoing) outgoingColor else incomingColor, POINT_RADIUS.toPx(), center)
+                    }
+                }
+            }
 
             playheadMs()?.let {
                 val x = viewport.x(it.toDouble())
@@ -298,7 +345,51 @@ private fun LaneStatus(
     }
 }
 
-private enum class DragTarget { PAN, END, START, INCOMING }
+private enum class DragTarget { PAN, END, START, INCOMING, POINT }
+
+private fun TimelineModel.withCurve(
+    outgoing: Boolean,
+    curve: Curve,
+): TransitionCurves =
+    if (outgoing) {
+        curves.copy(outgoing = curves.outgoing.with(curveKind, curve))
+    } else {
+        curves.copy(incoming = curves.incoming.with(curveKind, curve))
+    }
+
+private fun pointPosition(
+    model: TimelineModel,
+    outgoing: Boolean,
+    index: Int,
+    viewport: Viewport,
+    geometry: Geometry,
+): Offset {
+    val point = model.curve(outgoing)[index]
+    return Offset(
+        viewport.x(model.transitionStartMs + point.t.toDouble() * model.durationMs),
+        geometry.curveTop(outgoing) + geometry.curveHeight * (1 - point.v),
+    )
+}
+
+/** The curve point under a finger inside a lane: whether it is the outgoing song's, and its index. */
+private fun hitTestPoint(
+    position: Offset,
+    model: TimelineModel,
+    viewport: Viewport,
+    geometry: Geometry,
+    radiusPx: Float,
+): Pair<Boolean, Int>? {
+    // The gap between the lanes belongs to the handles
+    if (!model.customizing || position.y in geometry.laneATop + geometry.laneHeight..geometry.laneBTop) return null
+    val outgoing = position.y < geometry.laneBTop
+    return model
+        .curve(outgoing)
+        .indices
+        .map { it to (pointPosition(model, outgoing, it, viewport, geometry) - position).getDistance() }
+        .filter { it.second <= radiusPx }
+        .minByOrNull { it.second }
+        ?.let { outgoing to it.first }
+}
 
 private fun hitTest(
     position: Offset,
@@ -328,6 +419,10 @@ private class Geometry(
     val laneATop = padding
     val laneBTop = padding + laneHeight + gap
     val gapCenter = padding + laneHeight + gap / 2
+    private val inset = with(density) { CURVE_INSET.toPx() }
+    val curveHeight = laneHeight - 2 * inset
+
+    fun curveTop(outgoing: Boolean): Float = (if (outgoing) laneATop else laneBTop) + inset
 }
 
 /** The visible part of the time axis: [startMs] at the left edge, [pxPerMs] wide per ms. */
@@ -488,6 +583,30 @@ private fun DrawScope.drawVolumeCurve(
     path.lineTo(size.width, y(if (fadeIn) 1f else 0f))
 }
 
+/** The drawn curve of one song across its lane, untouched (top) where it plays on its own. */
+private fun DrawScope.drawCurve(
+    path: Path,
+    model: TimelineModel,
+    outgoing: Boolean,
+    xStart: Float,
+    xEnd: Float,
+    top: Float,
+    height: Float,
+) {
+    fun y(value: Float) = top + height * (1 - value)
+    val curve = model.curve(outgoing)
+    path.reset()
+    if (outgoing) {
+        path.moveTo(0f, y(1f))
+        path.lineTo(xStart, y(1f))
+    } else {
+        path.moveTo(xStart, y(curve.firstOrNull()?.v ?: 1f))
+    }
+    curve.forEach { path.lineTo(xStart + (xEnd - xStart) * it.t, y(it.v)) }
+    path.lineTo(xEnd, y(curve.lastOrNull()?.v ?: 1f))
+    if (!outgoing) path.lineTo(size.width, y(1f))
+}
+
 /** A hint of what the style does during the overlap. */
 private fun DrawScope.drawStyleHint(
     model: TimelineModel,
@@ -502,6 +621,8 @@ private fun DrawScope.drawStyleHint(
     val laneB = geometry.laneBTop
     val height = geometry.laneHeight
     val shade = 0.18f
+    // Of the styles only the echo plays along with the user's curves
+    if (model.hasOwnCurves && model.style != TransitionStyle.ECHO) return
     when (model.style) {
         TransitionStyle.FADE -> Unit
         TransitionStyle.FILTER, TransitionStyle.RISE -> {
@@ -580,6 +701,10 @@ private fun MixAnalysis.nearestBeat(positionMs: Double): Double? {
     return beatPhaseMs + floor((positionMs - beatPhaseMs) / beatMs + 0.5) * beatMs
 }
 
+/** The incoming song's beat closest to [timelineMs], on the time axis. */
+private fun TimelineModel.nearestIncomingBeat(timelineMs: Double): Double? =
+    head?.nearestBeat(timelineMs - transitionStartMs + incomingStartMs)?.let(::incomingToTimeline)
+
 /**
  * The incoming start near [incomingStartMs] that puts the incoming beat closest to the transition
  * start onto a beat of the outgoing song.
@@ -600,6 +725,7 @@ private val HANDLE_TOUCH_RADIUS = 24.dp
 private val SNAP_DISTANCE = 12.dp
 private val CURVE_INSET = 4.dp
 private val CURVE_WIDTH = 2.dp
+private val POINT_RADIUS = 7.dp
 private val MARKER_WIDTH = 2.dp
 private val GRIP_WIDTH = 12.dp
 private val GRIP_HEIGHT = 22.dp
