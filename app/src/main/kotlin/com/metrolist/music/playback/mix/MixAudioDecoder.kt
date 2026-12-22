@@ -7,7 +7,6 @@ package com.metrolist.music.playback.mix
 
 import android.media.AudioFormat
 import android.media.MediaCodec
-import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import androidx.media3.common.C
@@ -32,8 +31,8 @@ class DecodedPcm(
 )
 
 /**
- * Decodes the start or the end of a song for analysis, from the download or player cache only:
- * nothing is fetched from the network. The audio is downmixed to mono and decimated to about
+ * Decodes the start or the end of a song for analysis, from the download or player cache, or from
+ * a given stream: nothing is fetched from the network by itself. The audio is downmixed to mono and decimated to about
  * 11-16 kHz while decoding, so memory stays at a few MB for a 30 s region.
  */
 @UnstableApi
@@ -69,6 +68,27 @@ class MixAudioDecoder(
     ): Result {
         val (cache, contentLength) = findCache(mediaId, fromEnd, lengthMs, durationHintMs) ?: return Result.NotCached
         val source = CacheMediaDataSource(cache, mediaId, contentLength)
+        return try {
+            decode(source, fromEnd, lengthMs, durationHintMs, MAX_DECODE_NANOS)
+        } finally {
+            source.close()
+        }
+    }
+
+    /** Like the above, reading from [source], which stays open. A failed read is a [Result.CacheMiss]. */
+    suspend fun decode(
+        source: MixStreamSource,
+        fromEnd: Boolean,
+        lengthMs: Long,
+    ): Result = decode(source, fromEnd, lengthMs, C.TIME_UNSET, MAX_STREAM_DECODE_NANOS)
+
+    private suspend fun decode(
+        source: MixAudioSource,
+        fromEnd: Boolean,
+        lengthMs: Long,
+        durationHintMs: Long,
+        maxNanos: Long,
+    ): Result {
         var extractorToRelease: MediaExtractor? = null
         var codecToRelease: MediaCodec? = null
         try {
@@ -108,7 +128,7 @@ class MixAudioDecoder(
             var anchorUs = C.TIME_UNSET
             while (true) {
                 currentCoroutineContext().ensureActive()
-                if (System.nanoTime() - startedAt > MAX_DECODE_NANOS) return Result.Failed
+                if (System.nanoTime() - startedAt > maxNanos) return Result.Failed
 
                 if (!inputDone) {
                     val inIndex = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
@@ -158,7 +178,7 @@ class MixAudioDecoder(
             throw e
         } catch (e: Exception) {
             if (source.readFailed) return Result.CacheMiss
-            Timber.tag(TAG).w(e, "Decoding %s for mix analysis failed", mediaId)
+            Timber.tag(TAG).w(e, "Decoding for mix analysis failed")
             return Result.Failed
         } finally {
             codecToRelease?.let {
@@ -166,7 +186,6 @@ class MixAudioDecoder(
                 runCatching { it.release() }
             }
             extractorToRelease?.let { runCatching { it.release() } }
-            source.close()
         }
     }
 
@@ -277,7 +296,7 @@ class MixAudioDecoder(
         cache: Cache,
         private val mediaId: String,
         private val length: Long,
-    ) : MediaDataSource() {
+    ) : MixAudioSource() {
         private val dataSource =
             CacheDataSource
                 .Factory()
@@ -287,9 +306,6 @@ class MixAudioDecoder(
 
         // Position of the next byte the open data source returns, or -1 when closed
         private var openPosition = -1L
-
-        @Volatile var readFailed = false
-            private set
 
         // MediaExtractor may call back from a binder thread
         @Synchronized
@@ -358,6 +374,9 @@ class MixAudioDecoder(
         private const val PCM16_SCALE = 32768f
         private const val CODEC_TIMEOUT_US = 10_000L
         private const val MAX_DECODE_NANOS = 10_000_000_000L
+
+        // Includes the time the network takes
+        private const val MAX_STREAM_DECODE_NANOS = 60_000_000_000L
         private const val HEAD_SLACK_MS = 10_000L
         private const val HEADER_SLACK_BYTES = 256 * 1024L
 

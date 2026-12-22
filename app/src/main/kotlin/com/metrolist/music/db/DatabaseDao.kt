@@ -1634,6 +1634,25 @@ interface DatabaseDao {
         toPosition: Int,
     )
 
+    @Query("UPDATE playlist_song_map SET position = :position WHERE id = :mapId")
+    fun updatePlaylistSongPosition(
+        mapId: Int,
+        position: Int,
+    )
+
+    /** Puts the songs with [mapIds] first, in that order, followed by any others as they were. */
+    @Transaction
+    fun savePlaylistOrder(
+        playlistId: String,
+        mapIds: List<Int>,
+    ) {
+        val rank = mapIds.withIndex().associate { (index, id) -> id to index }
+        playlistSongMaps(playlistId, 0)
+            .sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+            .forEachIndexed { index, map -> updatePlaylistSongPosition(map.id, index) }
+        updatePlaylistLastUpdated(playlistId)
+    }
+
     @Transaction
     @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId")
     fun clearPlaylist(playlistId: String)
